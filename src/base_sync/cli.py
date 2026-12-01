@@ -173,7 +173,7 @@ def cmd_run(args) -> int:
                     if spec:  # 商品名・金額・説明文(取得日・件数・項目)・サンプルも新しい CSV に合わせる
                         with tempfile.TemporaryDirectory(prefix="base-info-") as out:
                             info = build_info(spec, Path(path), obj, Path(out), sample_bucket, sample_region, with_image=False)
-                        publish_sample(s3, sample_bucket, info["sample_name"], Path(info["sample_path"]), info["sample_url"])
+                            publish_sample(s3, sample_bucket, info["sample_name"], Path(info["sample_path"]), info["sample_url"])
                     client.replace_file(item_id, path, name)
                     if info:
                         update_item_and_verify(client, item_id, info, True if auto_publish else None)
