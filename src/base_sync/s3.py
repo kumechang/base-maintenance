@@ -68,14 +68,25 @@ class StateStore:
     def __init__(self, s3, bucket: str, key: str):
         self.s3, self.bucket, self.key = s3, bucket, key
         self.items: dict[str, dict] = {}
+        self.registered: dict[str, dict] = {}  # 新規登録済みの商品(slug → BASE の商品ID など)。二重登録の防止用
 
     def load(self) -> None:
         try:
             body = self.s3.get_object(Bucket=self.bucket, Key=self.key)["Body"].read()
         except self.s3.exceptions.NoSuchKey:
-            self.items = {}
+            self.items, self.registered = {}, {}
             return
-        self.items = json.loads(body).get("items", {})
+        data = json.loads(body)
+        self.items = data.get("items", {})
+        self.registered = data.get("registered", {})
+
+    def mark_registered(self, slug: str, item_id: str, **extra) -> None:
+        self.registered[slug] = {
+            "base_item_id": item_id,
+            "registered_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **extra,
+        }
+        self.save()
 
     def is_current(self, item_id: str, obj: S3Object) -> bool:
         rec = self.items.get(item_id)
@@ -90,7 +101,7 @@ class StateStore:
         self.save()
 
     def save(self) -> None:
-        body = json.dumps({"version": 1, "items": self.items}, ensure_ascii=False, indent=2)
+        body = json.dumps({"version": 1, "items": self.items, "registered": self.registered}, ensure_ascii=False, indent=2)
         self.s3.put_object(
             Bucket=self.bucket, Key=self.key, Body=body.encode("utf-8"), ContentType="application/json"
         )

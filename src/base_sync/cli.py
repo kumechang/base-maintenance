@@ -6,6 +6,7 @@
   python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
   python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
   python -m base_sync prepare [--spec config/products.csv] [--out products]  # S3のCSVから件数・金額・商品画像を作る
+  python -m base_sync register [--dry-run] [--publish]  # 商品を BASE に新規登録(既定は非公開)
   python -m base_sync images [--spec config/images.csv] [--out images]  # 商品画像(PNG)を生成
 """
 from __future__ import annotations
@@ -171,7 +172,7 @@ def cmd_inspect(args) -> int:
     if not (args.item or args.path):
         sys.exit("--item か --path のどちらかを指定してください")
     with base_session(boto3.client("s3")) as client:
-        client.inspect_item(args.item or '', args.path or '')
+        client.inspect_item(args.item or '', args.path or '', args.click or [])
     print(f"スクリーンショット/HTML を {env('DEBUG_DIR', 'debug')}/ に保存しました")
     return 0
 
@@ -207,6 +208,57 @@ def cmd_prepare(args) -> int:
     return 0
 
 
+def cmd_register(args) -> int:
+    """config/products.csv の商品を BASE に新規登録する(既定は非公開。登録済みの商品はスキップ)。"""
+    from .products import ProductError, prepare_all
+
+    s3, bucket, _rows, state = setup()
+    try:
+        infos = prepare_all(s3, bucket, args.spec, Path(args.out))
+    except (ProductError, MappingError) as e:
+        print(f"エラー: {e}")
+        return 2
+    todo = []
+    for info in infos:
+        done = state.registered.get(info["slug"])
+        if done:
+            print(f"SKIP  {info['slug']}: 登録済み(BASE 商品ID {done['base_item_id']})")
+        else:
+            todo.append(info)
+    if not todo:
+        return 0
+    if args.dry_run:
+        for i in todo:
+            print(f"DRY   登録予定: {i['title']} / ¥{i['price']:,} / 在庫 {i['stock']} / "
+                  f"{'公開' if args.publish else '非公開'} / カテゴリ {i['category'] or 'なし'} / ファイル {i['upload_name']}")
+        print("dry-run: BASE には何も登録しません")
+        return 0
+
+    errors: list[str] = []
+    try:
+        with base_session(s3) as client:
+            for i in todo:
+                try:
+                    item_id = client.create_digital_item(
+                        title=i["title"], description=i["description"], price=i["price"], stock=i["stock"],
+                        image_path=Path(i["image_path"]), file_path=Path(i["csv_path"]), upload_name=i["upload_name"],
+                        publish=args.publish, category=i["category"],
+                    )
+                    # 先に記録する(この後の確認で失敗しても、二重登録しないため)
+                    state.mark_registered(i["slug"], item_id, s3_key=i["s3_key"], s3_etag=i["s3_etag"])
+                    print(f"OK    登録しました: {i['title']} → BASE 商品ID {item_id}({'公開' if args.publish else '非公開'})")
+                    client.verify_item(item_id, title=i["title"], price=i["price"], upload_name=i["upload_name"])
+                    print(f"OK    登録内容を確認しました(商品ID {item_id})")
+                    print(f"      自動差し替え(sync)に加える場合は config/mapping.csv に追記: {i['s3_key']},{item_id},{i['upload_name']}")
+                except Exception as e:
+                    errors.append(f"{i['slug']}: {e}")
+                    print(f"FAIL  {i['slug']}: {e}")
+    except LoginError as e:
+        print(f"FAIL  {e}")
+        return 1
+    return 1 if errors else 0
+
+
 def cmd_images(args) -> int:
     from .images import ImageSpecError, load_specs, render_all
 
@@ -229,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("keepalive").set_defaults(func=cmd_keepalive)
     i = sub.add_parser("inspect")
     i.add_argument("--item", help="BASE の商品ID(商品編集ページを調べる)")
+    i.add_argument("--click", action="append", help="開いたページで、この表示文字のボタン/リンクを順にクリックして遷移先を調べる(複数指定可)")
     i.add_argument("--path", help="管理画面のパス(例: /items/add。新規商品登録ページを調べる)")
     i.set_defaults(func=cmd_inspect)
     l = sub.add_parser("login-local")
@@ -239,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--spec", default="config/products.csv")
     pr.add_argument("--out", default="products")
     pr.set_defaults(func=cmd_prepare)
+    rg = sub.add_parser("register", help="config/products.csv の商品を BASE に新規登録(既定は非公開)")
+    rg.add_argument("--spec", default="config/products.csv")
+    rg.add_argument("--out", default="products")
+    rg.add_argument("--dry-run", action="store_true", help="登録内容の確認のみ。BASE には何も登録しない")
+    rg.add_argument("--publish", action="store_true", help="公開状態で登録する(既定は非公開)")
+    rg.set_defaults(func=cmd_register)
     im = sub.add_parser("images", help="商品画像(1280x1280 PNG)を生成")
     im.add_argument("--spec", default="config/images.csv")
     im.add_argument("--out", default="images")
