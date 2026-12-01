@@ -227,14 +227,20 @@ def cmd_register(args) -> int:
     todo = []
     for info in infos:
         done = state.registered.get(info["slug"])
-        if done:
-            print(f"SKIP  {info['slug']}: 登録済み(BASE 商品ID {done['base_item_id']})")
+        if done and getattr(args, "update", False):
+            # 登録済みの商品: 説明文・カテゴリだけを最新の内容に更新する
+            info["registered_item_id"] = str(done["base_item_id"])
+            todo.append(info)
+        elif done:
+            print(f"SKIP  {info['slug']}: 登録済み(BASE 商品ID {done['base_item_id']})。説明文を更新するには --update")
         else:
             todo.append(info)
     if not todo:
         return 0
     if args.dry_run:
         for i in todo:
+            if i.get("registered_item_id"):
+                print(f"DRY   更新予定(説明文・カテゴリのみ): 商品ID {i['registered_item_id']}")
             print(f"DRY   登録予定: {i['title']} / ¥{i['price']:,} / 在庫 {i['stock']} / "
                   f"{'公開' if args.publish else '非公開'} / カテゴリ {i['category'] or 'なし'} / ファイル {i['upload_name']}")
             print(f"DRY   説明文に載せる項目({len(i['columns'])}列): {', '.join(i['columns'])}")
@@ -272,6 +278,10 @@ def cmd_register(args) -> int:
                     existing = client.find_items_by_title(i["title"])
                     if len(existing) > 1:
                         raise ExistingItemError(existing)
+                    if i.get("registered_item_id") and existing and existing[0] != i["registered_item_id"]:
+                        raise RuntimeError(f"記録済みの商品ID {i['registered_item_id']} と同名商品 {existing[0]} が一致しません")
+                    if i.get("registered_item_id") and not existing:
+                        existing = [i["registered_item_id"]]
                     if existing:
                         # 前回の実行で商品は作られたが、記録前に止まった場合など。新規登録せず、その商品を採用する
                         item_id = existing[0]
@@ -346,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--spec", default="config/products.csv")
     rg.add_argument("--out", default="products")
     rg.add_argument("--dry-run", action="store_true", help="登録内容の確認のみ。BASE には何も登録しない")
+    rg.add_argument("--update", action="store_true", help="登録済みの商品も、説明文・カテゴリを最新の内容に更新する")
     rg.add_argument("--publish", action="store_true", help="公開状態で登録する(既定は非公開)")
     rg.set_defaults(func=cmd_register)
     sm = sub.add_parser("sample", help="CSV の個人情報を伏せた見本(形式・列・先頭の行)を表示")
