@@ -197,12 +197,17 @@ def cmd_login_local(args) -> int:
     return 0
 
 
+def sample_config() -> tuple[str, str]:
+    """サンプルデータの公開用バケットとリージョン(既存商品のサンプルと同じ listshop-sample / ap-northeast-1)。"""
+    return env("SAMPLE_BUCKET", "listshop-sample"), env("SAMPLE_REGION", "ap-northeast-1")
+
+
 def cmd_prepare(args) -> int:
     from .products import ProductError, prepare_all
 
     bucket = env("S3_BUCKET", required=True)
     try:
-        prepare_all(boto3.client("s3"), bucket, args.spec, Path(args.out))
+        prepare_all(boto3.client("s3"), bucket, args.spec, Path(args.out), *sample_config())
     except (ProductError, MappingError) as e:
         print(f"エラー: {e}")
         return 2
@@ -215,7 +220,7 @@ def cmd_register(args) -> int:
 
     s3, bucket, _rows, state = setup()
     try:
-        infos = prepare_all(s3, bucket, args.spec, Path(args.out))
+        infos = prepare_all(s3, bucket, args.spec, Path(args.out), *sample_config())
     except (ProductError, MappingError) as e:
         print(f"エラー: {e}")
         return 2
@@ -232,6 +237,10 @@ def cmd_register(args) -> int:
         for i in todo:
             print(f"DRY   登録予定: {i['title']} / ¥{i['price']:,} / 在庫 {i['stock']} / "
                   f"{'公開' if args.publish else '非公開'} / カテゴリ {i['category'] or 'なし'} / ファイル {i['upload_name']}")
+            print(f"DRY   説明文に載せる項目({len(i['columns'])}列): {', '.join(i['columns'])}")
+            if i["empty_columns"]:
+                print(f"DRY   全行が空欄のため載せない列: {', '.join(i['empty_columns'])}")
+            print(f"DRY   サンプルデータ: 上から{i['sample_rows']}件 → {i['sample_url']}")
         # 読み取りのみ: BASE に同名の商品が既にあるか確認する(あれば実行時は新規登録せず、その商品を登録済みとして記録する)
         try:
             with base_session(s3) as client:
@@ -242,6 +251,18 @@ def cmd_register(args) -> int:
             print(f"WARN  BASE への接続を確認できませんでした: {e}")
         print("dry-run: BASE には何も登録しません")
         return 0
+
+    # サンプルデータを公開用バケットに置き、公開URLから取得できることを確認してから BASE を触る(リンク切れの防止)
+    from .products import publish_sample
+
+    sample_bucket, _ = sample_config()
+    for i in todo:
+        try:
+            publish_sample(s3, sample_bucket, i["sample_name"], Path(i["sample_path"]), i["sample_url"])
+            print(f"OK    サンプルデータを公開しました(上から{i['sample_rows']}件): {i['sample_url']}")
+        except Exception as e:
+            print(f"FAIL  サンプルデータの公開に失敗: {e}")
+            return 1
 
     errors: list[str] = []
     try:

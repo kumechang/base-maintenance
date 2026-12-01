@@ -59,6 +59,74 @@ def read_header(path: Path) -> list[str]:
     return []
 
 
+def _detect(path: Path) -> tuple[str, bool, str]:
+    """(文字コード, BOM の有無, 改行) を返す。"""
+    raw = path.read_bytes()
+    head = raw[:65536]
+    newline = "\r\n" if b"\r\n" in head else "\n"
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            raw.decode(enc)
+            return enc, head.startswith(b"\xef\xbb\xbf"), newline
+        except UnicodeDecodeError:
+            continue
+    raise ProductError(f"{path.name}: 文字コードを判別できません(UTF-8 / Shift_JIS 以外)")
+
+
+def filled_columns(path: Path) -> list[str]:
+    """1行でも値が入っている列の名前(CSV の並び順)。全行が空欄の列は含めない。"""
+    enc, _, _ = _detect(path)
+    with open(path, encoding=enc, newline="") as f:
+        reader = csv.reader(f)
+        header = [c.strip() for c in next(reader, [])]
+        seen = [False] * len(header)
+        for row in reader:
+            for i, c in enumerate(row[: len(header)]):
+                if c.strip():
+                    seen[i] = True
+    return [h for h, ok in zip(header, seen) if ok and h]
+
+
+def make_sample_csv(src: Path, dest: Path, n_rows: int = 5) -> int:
+    """CSV の先頭 n_rows 件(ヘッダー行+データ行)を、元と同じ文字コード・BOM・改行で書き出す。"""
+    enc, bom, newline = _detect(src)
+    out_enc = "utf-8-sig" if (enc == "utf-8-sig" and bom) else ("utf-8" if enc == "utf-8-sig" else enc)
+    written = 0
+    with open(src, encoding=enc, newline="") as f, open(dest, "w", encoding=out_enc, newline="") as g:
+        reader = csv.reader(f)
+        writer = csv.writer(g, lineterminator=newline)
+        writer.writerow(next(reader, []))
+        for row in reader:
+            if not any(c.strip() for c in row):
+                continue
+            writer.writerow(row)
+            written += 1
+            if written >= n_rows:
+                break
+    return written
+
+
+def publish_sample(s3, bucket: str, name: str, path: Path, url: str) -> None:
+    """サンプルを公開用バケットに保存し、公開URLから同じ内容を取得できることを確認する(リンク切れの防止)。"""
+    import urllib.request
+
+    data = path.read_bytes()
+    s3.put_object(Bucket=bucket, Key=name, Body=data, ContentType="text/csv")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            got = r.read()
+    except Exception as e:
+        raise ProductError(
+            f"サンプルを保存しましたが、公開URLから取得できません({e})。バケット {bucket} の公開設定を確認してください: {url}"
+        ) from None
+    if got != data:
+        raise ProductError(f"公開URLの内容が保存したサンプルと一致しません: {url}")
+
+
+def sample_url(bucket: str, region: str, name: str) -> str:
+    return f"https://{bucket}.s3.{region}.amazonaws.com/{name}"
+
+
 @dataclass(frozen=True)
 class ProductSpec:
     s3_key: str  # 完全一致、または * ? を含むパターン(最新を採用)
@@ -68,6 +136,7 @@ class ProductSpec:
     slug: str = ""  # 出力フォルダ名/登録済みの識別子。省略時は S3 キーのファイル名から作る
     upload_name: str = ""  # BASE に載せる(購入者がダウンロードする)ファイル名。省略時は S3 のファイル名から「_latest」を除いたもの
     stock: int = 9999  # BASE の在庫数
+    sample_name: str = ""  # サンプルデータ(上から5件)のファイル名。省略時は sample_<ファイル名>.csv
     category: str = ""  # BASE の既存カテゴリ名(任意。画面上のカテゴリ名と完全一致。未作成のカテゴリは作れません)
 
 
@@ -88,8 +157,11 @@ def load_products(path: str) -> list[ProductSpec]:
             stock = int(rec.get("stock") or 9999)
         except ValueError:
             raise ProductError(f"{path} {n} 行目: stock は数字で指定してください") from None
+        sample_name = rec.get("sample_name") or f"sample_{PurePosixPath(upload_name).stem}.csv"
+        if "/" in sample_name or "*" in sample_name:
+            raise ProductError(f"{path} {n} 行目: sample_name が不正です: {sample_name!r}")
         out.append(ProductSpec(rec["s3_key"], rec["source"], rec["name"], rec.get("format") or "CSV", slug,
-                               upload_name, stock, rec.get("category", "")))
+                               upload_name, stock, sample_name, rec.get("category", "")))
     return out
 
 
@@ -107,7 +179,7 @@ def jp_date(d) -> str:
     return f"{d.year}年{d.month}月{d.day}日"
 
 
-def build_description(p: ProductSpec, count: int, columns: list[str], acquired=None) -> str:
+def build_description(p: ProductSpec, count: int, columns: list[str], acquired=None, sample_link: str = "") -> str:
     """既存商品(中国地方など)の説明文の構成に合わせる: 概要 → 含まれている項目 → 商品送付方法 → 注記。
 
     データ取得日は、概要の直後の行に「（データ取得日 2026.12.01）」の形で入れる。
@@ -118,12 +190,14 @@ def build_description(p: ProductSpec, count: int, columns: list[str], acquired=N
     parts = [intro]
     if columns:
         parts.append("■データに含まれている項目\n" + "\n".join(columns))
+    if sample_link:
+        parts.append(f"■サンプルデータ\nサンプルデータ(上から5件)はこちらをクリックしてください。\n{sample_link}")
     parts.append(f"■商品送付方法\n決済完了後、{p.fmt}ファイルをダウンロードすることができます。")
     parts.append("※データはすべてインターネットに公開されているものを弊社が独自に集めたものです。")
     return "\n\n".join(parts)
 
 
-def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
+def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path, sample_bucket: str = "", sample_region: str = "ap-northeast-1") -> list[dict]:
     results = []
     with tempfile.TemporaryDirectory(prefix="base-prepare-") as tmp:
         for p in load_products(spec_path):
@@ -133,7 +207,9 @@ def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
             local = Path(tmp) / PurePosixPath(obj.key).name
             download(s3, bucket, obj, str(local))
             count = count_records(local)
-            columns = read_header(local)
+            header_cols = read_header(local)
+            columns = filled_columns(local)  # 全行が空欄の列は説明文に載せない
+            empty_cols = [c for c in header_cols if c not in columns]
             price = compute_price(count)
             acquired = acquired_date(obj.last_modified)
             if price <= 0:
@@ -154,10 +230,16 @@ def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
                 "csv_filename": p.upload_name,
                 "image": "image.png",
             }
+            sample_rows = make_sample_csv(local, dest / p.sample_name)
+            link = sample_url(sample_bucket, sample_region, p.sample_name) if sample_bucket else ""
+            info["description"] = build_description(p, count, columns, acquired, link)
+            info["empty_columns"] = empty_cols
+            info.update(sample_name=p.sample_name, sample_rows=sample_rows, sample_url=link,
+                        sample_path=str(dest / p.sample_name))
             shutil.copyfile(local, dest / p.upload_name)  # BASE へのアップロード用(Actions の成果物には含めない)
             info.update(slug=p.slug, upload_name=p.upload_name, stock=p.stock, category=p.category,
                         csv_path=str(dest / p.upload_name), image_path=str(dest / "image.png"))
-            info_public = {k: v for k, v in info.items() if k not in ("csv_path", "image_path")}
+            info_public = {k: v for k, v in info.items() if k not in ("csv_path", "image_path", "sample_path")}
             (dest / "product.json").write_text(json.dumps(info_public, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"OK    {info['title']} → ¥{price:,}  ({dest}/)")
             results.append(info)
