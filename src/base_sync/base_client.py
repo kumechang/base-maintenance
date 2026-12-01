@@ -387,6 +387,9 @@ class BaseClient:
         print("--- input[type=file] ---")
         for c in p.evaluate(_FIND_FILE_INPUT_JS):
             print(" ", c)
+        print("--- 画像まわりの部品 ---")
+        for c in p.evaluate(_IMAGE_AREA_JS):
+            print(" ", {k: v for k, v in c.items() if v not in ("", False)})
         print("--- リンク先(デジタル/登録/追加を含むもの) ---")
         lp = re.compile(r"デジタル|digital|登録|追加|add", re.I)
         seen = set()
@@ -408,6 +411,31 @@ class BaseClient:
                 continue
             if t and pat.search(t):
                 print(f"  {el.evaluate('e => e.tagName')}: {t!r} visible={el.is_visible()}")
+
+
+# 画像入力欄まわりの部品(ボタン・画像・並べ替え用の要素など)を、値を出さずに一覧する(画像の差し替え処理の調整用)
+_IMAGE_AREA_JS = """() => {
+  const inp = document.querySelector('input[type=file][accept^="image"]');
+  if (!inp) return [];
+  let box = inp;
+  for (let i = 0; i < 6 && box.parentElement; i++) {
+    box = box.parentElement;
+    if (box.querySelectorAll('img').length || box.querySelectorAll('button').length > 1) break;
+  }
+  const out = [];
+  const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  for (const e of [box, ...box.querySelectorAll('*')]) {
+    if (out.length >= 80) break;
+    const tag = e.tagName.toLowerCase();
+    if (['path', 'svg', 'g', 'circle', 'rect', 'use'].includes(tag)) continue;
+    const text = ((e.children.length === 0 ? e.textContent : '') || '').trim().slice(0, 30);
+    const src = tag === 'img' ? (e.getAttribute('src') || '').replace(/[?#].*$/, '').split('/').slice(-1)[0].slice(0, 30) : '';
+    out.push({tag, id: e.id || '', cls: (typeof e.className === 'string' ? e.className : '').slice(0, 50),
+      type: e.getAttribute('type') || '', aria: e.getAttribute('aria-label') || '', alt: e.getAttribute('alt') || '',
+      role: e.getAttribute('role') || '', draggable: e.getAttribute('draggable') || '', text, src, visible: visible(e)});
+  }
+  return out;
+}"""
 
 
 @contextmanager
