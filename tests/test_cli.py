@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from base_sync import cli
 from tests.fakes import FakeS3
 
@@ -122,7 +124,11 @@ def test_run_sync_refreshes_product_info_and_publishes(monkeypatch, tmp_path, ca
     published = []
     monkeypatch.setattr(cli, "base_session", fake_session)
     monkeypatch.setattr(cli, "pause", lambda *_: None)
-    monkeypatch.setattr("base_sync.products.publish_sample", lambda s3_, b, name, path, url: published.append((b, name, url)))
+    def fake_publish(s3_, b, name, path, url):
+        assert Path(path).exists() and Path(path).read_bytes()  # 一時フォルダが消える前に公開していること
+        published.append((b, name, url))
+
+    monkeypatch.setattr("base_sync.products.publish_sample", fake_publish)
     assert cli.main(["run"]) == 0
     assert [c[0] for c in calls] == ["replace", "update", "verify"]
     assert calls[1] == ("update", "555", "au PAY マーケット法人名簿全件データ(CSVデータ/約2,000件)", 1400, True, True)
