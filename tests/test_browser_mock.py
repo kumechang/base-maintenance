@@ -132,3 +132,16 @@ def test_base_session_roundtrip_via_s3(server, tmp_path, monkeypatch):
     with cli.base_session(s3) as client:
         assert client._logged_in()
     assert b"cookies" in s3.objs[".base-sync/session.json"][0]
+
+
+def test_inspect_lists_controls_without_values(server, tmp_path, capsys):
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        c.ensure_session()
+        c.inspect_item(path="/items/edit/42")
+    out = capsys.readouterr().out
+    assert "見出し" in out and "デジタルコンテンツ" in out and "input[type=file]" in out and "保存する" in out

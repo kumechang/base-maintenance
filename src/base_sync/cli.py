@@ -83,11 +83,19 @@ def print_plan(plan: Plan, bucket: str) -> None:
 
 @contextmanager
 def base_session(s3):
-    """S3 に保存したセッションで BASE にログイン済みの BaseClient を渡し、終了時にセッションを更新保存する。"""
-    store = session_store(s3)
+    """保存済みセッションで BASE にログイン済みの BaseClient を渡し、終了時にセッションを更新保存する。
+
+    通常は S3 のセッションを使う。手元での調査用に、環境変数 BASE_SESSION_FILE でローカルの
+    storage_state.json を使うこともできる(その場合 S3 には触れない)。
+    """
+    local = env("BASE_SESSION_FILE")
+    store = None if local else session_store(s3)
     with tempfile.TemporaryDirectory(prefix="base-session-") as tmp:
-        state_file = str(Path(tmp) / "session.json")
-        if not store.fetch(state_file):
+        state_file = local or str(Path(tmp) / "session.json")
+        if local:
+            if not Path(local).exists():
+                raise LoginError(f"BASE_SESSION_FILE が見つかりません: {local}")
+        elif not store.fetch(state_file):
             raise LoginError(
                 f"セッションが S3 にありません(s3://{store.bucket}/{store.key})。"
                 "手元で `python -m base_sync login-local --upload` を実行してください。"
@@ -100,7 +108,11 @@ def base_session(s3):
             finally:
                 # 使うたびにセッション(Cookie)を更新して保存し、有効期限を延ばす
                 try:
-                    store.store(json.dumps(page.context.storage_state()).encode("utf-8"))
+                    data = json.dumps(page.context.storage_state())
+                    if local:
+                        Path(local).write_text(data, encoding="utf-8")
+                    else:
+                        store.store(data.encode("utf-8"))
                 except Exception as e:
                     print(f"WARN  セッションの更新保存に失敗: {e}")
 

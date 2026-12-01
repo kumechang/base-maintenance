@@ -12,7 +12,10 @@ on:
         options: [sync, dry-run, inspect, keepalive]
         default: dry-run
       item:
-        description: "inspect 用: BASE の商品ID"
+        description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
+        required: false
+      path:
+        description: "inspect 用: 管理画面のパス(例: /items/add で新規商品登録ページを調べる)。item より優先"
         required: false
 
 # 同時に2つ走らせない(BASE 管理画面の同時操作や state の競合を防ぐ)
@@ -87,9 +90,16 @@ jobs:
 
       - name: 画面調査(inspect)
         if: env.MODE == 'inspect'
-        run: python -m base_sync inspect --item "${{ inputs.item }}"
+        run: |
+          if [ -n "$INSPECT_PATH" ]; then
+            python -m base_sync inspect --path "$INSPECT_PATH"
+          else
+            python -m base_sync inspect --item "$INSPECT_ITEM"
+          fi
         env:
           PYTHONPATH: src
+          INSPECT_PATH: ${{ inputs.path }}
+          INSPECT_ITEM: ${{ inputs.item }}
 
       # 失敗時/調査時のスクリーンショットとHTML。管理画面の内容が写るため、public リポジトリでは保存しません
       - name: デバッグ情報を保存(private リポジトリのみ)
