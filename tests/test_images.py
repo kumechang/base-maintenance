@@ -1,0 +1,36 @@
+import pytest
+
+from base_sync.images import ImageSpec, ImageSpecError, area_lines, load_specs, render_html
+
+
+def test_area_lines_wraps_by_three_keeping_trailing_comma():
+    assert area_lines("岡山県、広島県、鳥取県、島根県、山口県") == ["岡山県、広島県、鳥取県、", "島根県、山口県"]
+    assert area_lines("東京都") == ["東京都"]
+    assert area_lines("") == []
+
+
+def test_load_specs(tmp_path):
+    f = tmp_path / "i.csv"
+    f.write_text('# c\nfilename,category,name,areas,count,price,kind\na.png,地域別,中国地方,"岡山県、広島県","約3,000件","2,000",\n', encoding="utf-8")
+    [s] = load_specs(str(f))
+    assert (s.price, s.kind, s.count) == (2000, "CSVデータ", "約3,000件")
+
+
+@pytest.mark.parametrize("row", ["../a.png,x,y,,,100,", "a.jpg,x,y,,,100,", "a.png,x,y,,,abc,"])
+def test_load_specs_invalid(tmp_path, row):
+    f = tmp_path / "i.csv"
+    f.write_text("filename,category,name,areas,count,price,kind\n" + row + "\n", encoding="utf-8")
+    with pytest.raises(ImageSpecError):
+        load_specs(str(f))
+
+
+def test_html_is_escaped_and_price_formatted():
+    h = render_html(ImageSpec("a.png", "<b>地域別", "A&B", "", "", 12345))
+    assert "&lt;b&gt;地域別" in h and "A&amp;B" in h and "12,345" in h
+
+
+def test_render_png_is_1280_square(tmp_path):
+    from PIL import Image
+    from base_sync.images import render_all
+    [p] = render_all([ImageSpec("a.png", "地域別", "中国地方", "岡山県、広島県", "約3,000件", 2000)], tmp_path)
+    assert Image.open(p).size == (1280, 1280)

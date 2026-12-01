@@ -5,6 +5,7 @@
   python -m base_sync keepalive             # セッションを使って管理画面を開き、セッションを更新する
   python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
   python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
+  python -m base_sync images [--spec config/images.csv] [--out images]  # 商品画像(PNG)を生成
 """
 from __future__ import annotations
 
@@ -178,6 +179,18 @@ def cmd_login_local(args) -> int:
     return 0
 
 
+def cmd_images(args) -> int:
+    from .images import ImageSpecError, load_specs, render_all
+
+    try:
+        specs = load_specs(args.spec)
+    except ImageSpecError as e:
+        print(f"画像定義エラー: {e}")
+        return 2
+    render_all(specs, Path(args.out))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="base_sync")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -193,6 +206,10 @@ def main(argv: list[str] | None = None) -> int:
     l.add_argument("--out", default="storage_state.json")
     l.add_argument("--upload", action="store_true", help="S3 にもアップロードする(S3_BUCKET と AWS 認証情報が必要)")
     l.set_defaults(func=cmd_login_local)
+    im = sub.add_parser("images", help="商品画像(1280x1280 PNG)を生成")
+    im.add_argument("--spec", default="config/images.csv")
+    im.add_argument("--out", default="images")
+    im.set_defaults(func=cmd_images)
     args = ap.parse_args(argv)
     try:
         return args.func(args)

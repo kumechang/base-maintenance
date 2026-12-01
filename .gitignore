@@ -8,3 +8,4 @@ dist/
 .env
 debug/
 storage_state.json
+images/

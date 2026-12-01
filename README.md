@@ -136,6 +136,22 @@ python -m base_sync run --dry-run
 HEADLESS=0 python -m base_sync inspect --item <商品ID>   # ブラウザを表示して確認
 ```
 
+## 商品画像の生成
+`config/images.csv` に1行1枚で書くと、BASE の商品画像(1280×1280 の PNG)を作ります。
+
+```csv
+filename,category,name,areas,count,price,kind
+chugoku.png,地域別,中国地方,"岡山県、広島県、鳥取県、島根県、山口県","約3,000件",2000,
+```
+- `areas` は「、」区切りで、3つずつ自動で改行されます。`count` と `areas` は空欄でも構いません。`kind` を省略すると「CSVデータ」です。
+- 長い見出し(`category` 6文字以上、`name` 10文字以上)は、はみ出さないよう自動で縮小します。
+- 作り方: Actions の「商品画像の生成」を手動実行して artifact `product-images` をダウンロード、または手元で次のとおり。
+  ```bash
+  sudo apt-get install -y fonts-noto-cjk   # 日本語フォント(Mac/Windows は不要)
+  PYTHONPATH=src python -m base_sync images --out images
+  ```
+- 画像を BASE の商品に自動で登録する機能はまだありません(生成のみ)。
+
 ## 構成
 ```
 src/base_sync/
@@ -143,8 +159,10 @@ src/base_sync/
   s3.py           最新オブジェクト探索 / ダウンロード / 状態(state)保存
   sync.py         差し替え計画の作成と実行
   base_client.py  BASE 管理画面の操作(Playwright)
-  cli.py          plan / run / keepalive / inspect / login-local
+  cli.py          plan / run / keepalive / inspect / login-local / images
+  images.py       商品画像の生成
 config/mapping.csv   対応表
+config/images.csv    商品画像の定義
 .github/workflows/sync.yml
 tests/
 ```
