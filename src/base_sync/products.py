@@ -108,10 +108,14 @@ def jp_date(d) -> str:
 
 
 def build_description(p: ProductSpec, count: int, columns: list[str], acquired=None) -> str:
-    """既存商品(中国地方など)の説明文の構成に合わせる: 概要 → 含まれている項目 → 商品送付方法 → 注記。"""
-    parts = [f"{p.source}に出店している企業のリストです。約{approx_count(count):,}件のデータが入っている{p.fmt}ファイルです。"]
+    """既存商品(中国地方など)の説明文の構成に合わせる: 概要 → 含まれている項目 → 商品送付方法 → 注記。
+
+    データ取得日は、概要の直後の行に「（データ取得日 2026.12.01）」の形で入れる。
+    """
+    intro = f"{p.source}に出店している企業のリストです。約{approx_count(count):,}件のデータが入っている{p.fmt}ファイルです。"
     if acquired:
-        parts.append(f"■データ取得日\n{jp_date(acquired)}")
+        intro += f"\n（データ取得日 {acquired.strftime('%Y.%m.%d')}）"
+    parts = [intro]
     if columns:
         parts.append("■データに含まれている項目\n" + "\n".join(columns))
     parts.append(f"■商品送付方法\n決済完了後、{p.fmt}ファイルをダウンロードすることができます。")

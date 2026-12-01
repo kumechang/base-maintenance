@@ -51,12 +51,22 @@ document.getElementById('reg').addEventListener('click', async () => {
     display: displaytrue0.checked ? 'public' : (displayfalse1.checked ? 'private' : ''), cats: [c1.checked && 'Yahoo!ショッピング', c2.checked && 'au PAY マーケット'].filter(Boolean),
     file: fname, image: iname};
   await fetch('/create', {method: 'POST', body: JSON.stringify(body)});
-  location.href = '/shop_admin/items/edit/777';
+  location.href = '/shop_admin/items/?page=1';
 });
 </script>"""
 
-EDIT_NEW = """<h1>商品編集</h1><input id=itemDetail_name value="{name}"><input id=itemDetail_price value="{price}"><div id=cur>{file}</div>"""
-
+EDIT_NEW = """<h1>商品編集</h1><input id=itemDetail_name value="{name}"><input id=itemDetail_price value="{price}">
+<textarea id=itemDetail_detail>{detail}</textarea><div id=cur>{file}</div>
+<label><input type=checkbox id=c1 {c1}>Yahoo!ショッピング</label>
+<label><input type=checkbox id=c2 {c2}>au PAY マーケット</label>
+<button id=save>変更を保存</button>
+<script>
+document.getElementById('save').addEventListener('click', async () => {{
+  await fetch('/update', {{method: 'POST', body: JSON.stringify({{detail: itemDetail_detail.value,
+    cats: [c1.checked && 'Yahoo!ショッピング', c2.checked && 'au PAY マーケット'].filter(Boolean)}})}});
+  location.reload();
+}});
+</script>"""
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -71,6 +81,11 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_POST(self):
+        if self.path == "/update":
+            import json
+            n = int(self.headers.get("Content-Length", 0))
+            STORE["created"].update(json.loads(self.rfile.read(n).decode()))
+            return self._send("ok")
         if self.path == "/create":
             import json
             n = int(self.headers.get("Content-Length", 0))
@@ -87,11 +102,17 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/save"):
             STORE["file"] = self.path.split("name=")[1]
             return self._send("ok")
+        if self.path.startswith("/shop_admin/items/?") or self.path == "/shop_admin/items/":
+            c = STORE["created"]
+            rows = f'<tr><td><a href="/shop_admin/items/edit/777">{c["name"]}</a></td><td>{c["price"]}</td></tr>' if c else ""
+            return self._send(f"<h1>商品管理</h1><table>{rows}</table>")
         if self.path.startswith("/shop_admin/items/add"):
             return self._send(ADD)
         if self.path.endswith("/edit/777") and STORE["created"]:
             c = STORE["created"]
-            return self._send(EDIT_NEW.format(name=c["name"], price=c["price"], file=c["file"]))
+            return self._send(EDIT_NEW.format(name=c["name"], price=c["price"], file=c["file"], detail=c["detail"],
+                                              c1="checked" if "Yahoo!ショッピング" in c["cats"] else "",
+                                              c2="checked" if "au PAY マーケット" in c["cats"] else ""))
         if "/items/edit/" in self.path:
             from urllib.parse import unquote
             return self._send(EDIT.format(cur=unquote(STORE["file"] or "")))
@@ -262,3 +283,42 @@ def test_verify_detects_mismatch(server, tmp_path):
         item_id = c.create_digital_item(title="A", description="d", price=100, stock=1, image_path=img, file_path=csv, upload_name="aupay.csv")
         with pytest.raises(base_client.BaseError, match="価格が違います"):
             c.verify_item(item_id, title="A", price=999, upload_name="aupay.csv")
+
+
+def test_find_items_by_title_and_duplicate_guard(server, tmp_path):
+    """登録後は一覧へ移動する実画面の動きに対応。同名の商品が既にあれば新規登録しない(二重登録の防止)。"""
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    img, csv = _make_files(tmp_path)
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        assert c.find_items_by_title("テスト商品") == []
+        item_id = c.create_digital_item(title="テスト商品", description="d", price=100, stock=1,
+                                        image_path=img, file_path=csv, upload_name="aupay.csv")
+        assert item_id == "777" and c.find_items_by_title("テスト商品") == ["777"]
+        before = dict(STORE["created"])
+        with pytest.raises(base_client.ExistingItemError) as e:
+            c.create_digital_item(title="テスト商品", description="d", price=100, stock=1,
+                                  image_path=img, file_path=csv, upload_name="aupay.csv")
+        assert e.value.ids == ["777"] and STORE["created"] == before  # 2件目は作られない
+
+
+def test_update_existing_item_description_and_category(server, tmp_path):
+    """既存商品(前回の実行で作られたもの)の説明文とカテゴリを更新し、内容を検証する。"""
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    img, csv = _make_files(tmp_path)
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        item_id = c.create_digital_item(title="商品A", description="古い説明", price=100, stock=1, image_path=img, file_path=csv, upload_name="aupay.csv")
+        new_desc = "概要です。\n（データ取得日 2026.12.01）\n\n■項目\nURL"
+        c.update_item(item_id, description=new_desc, category="au PAY マーケット")
+        c.verify_item(item_id, title="商品A", price=100, upload_name="aupay.csv", description=new_desc, category="au PAY マーケット")
+        with pytest.raises(base_client.BaseError, match="説明文が一致しません"):
+            c.verify_item(item_id, title="商品A", price=100, upload_name="aupay.csv", description="別の説明")
+    assert STORE["created"]["detail"] == new_desc and STORE["created"]["cats"] == ["au PAY マーケット"]
+    assert STORE["created"]["price"] == "100"  # 価格は変更されない

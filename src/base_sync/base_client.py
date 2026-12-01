@@ -66,6 +66,14 @@ class SessionExpired(LoginError):
     pass
 
 
+class ExistingItemError(BaseError):
+    """同名の商品が既に BASE にある(二重登録を避けるため、新規登録しない)。"""
+
+    def __init__(self, ids: list[str]):
+        super().__init__(f"同名の商品が既にあります(商品ID: {', '.join(ids)})")
+        self.ids = ids
+
+
 class BaseClient:
     def __init__(self, page: Page, debug_dir: Path):
         self.page = page
@@ -206,11 +214,41 @@ class BaseClient:
         if not ok:
             raise BaseError(f"カテゴリ「{label}」が見つかりません。先に BASE 管理画面でカテゴリを作成してください")
 
+    ITEM_LIST_URL = "/shop_admin/items/?page={page}"
+
+    def find_items_by_title(self, title: str, max_pages: int = 3) -> list[str]:
+        """商品一覧(先頭から max_pages ページ)から、商品名が一致する商品のIDを探す。"""
+        p = self.page
+        norm = lambda t: re.sub(r"\s+", " ", t or "").strip()
+        want = norm(title)
+        found: list[str] = []
+        for page_no in range(1, max_pages + 1):
+            p.goto(ADMIN_ORIGIN + self.ITEM_LIST_URL.format(page=page_no), wait_until="domcontentloaded")
+            p.wait_for_load_state("networkidle")
+            try:
+                p.wait_for_selector("a[href*='/items/edit/']", timeout=10_000)
+            except PWTimeout:
+                break  # 商品が1件も無い/最後のページ
+            links = p.evaluate(
+                """() => [...document.querySelectorAll('a[href]')].map(a => ({
+                      href: a.getAttribute('href') || '', text: a.innerText || '',
+                      row: ((a.closest('tr,li,article') || a.parentElement || {}).innerText) || '' }))
+                   .filter(x => /\\/items\\/edit\\/\\d+/.test(x.href))"""
+            )
+            for l in links:
+                m = re.search(r"/items/edit/(\d+)", l["href"])
+                if m and (norm(l["text"]) == want or want in norm(l["row"])) and m.group(1) not in found:
+                    found.append(m.group(1))
+        return found
+
     def create_digital_item(self, *, title: str, description: str, price: int, stock: int,
                             image_path: Path, file_path: Path, upload_name: str,
                             publish: bool = False, category: str = "") -> str:
         """デジタルコンテンツ商品を新規登録し、BASE の商品IDを返す。既定は非公開で登録する。"""
         p = self.page
+        existing = self.find_items_by_title(title)
+        if existing:  # 二重登録の防止
+            raise ExistingItemError(existing)
         p.goto(ADMIN_ORIGIN + self.ADD_DIGITAL_PATH, wait_until="domcontentloaded")
         p.wait_for_load_state("networkidle")
         if "/users/login" in p.url:
@@ -239,17 +277,51 @@ class BaseClient:
                 self._check_category(category)
 
             p.get_by_role("button", name="商品を登録", exact=True).click()
-            p.wait_for_url(re.compile(r"/shop_admin/items/edit/\d+"), timeout=90_000)
+            # 登録後は商品一覧(/shop_admin/items/)へ移動するのが実画面の動作。編集ページへ移動する場合にも対応する
+            p.wait_for_url(re.compile(r"/shop_admin/items/(edit/\d+|\?|$)"), timeout=90_000)
         except (PWTimeout, BaseError):
             self.dump("create-item-failed")
             raise
         m = re.search(r"/items/edit/(\d+)", p.url)
-        if not m:
+        if m:
+            return m.group(1)
+        created = self.find_items_by_title(title)  # 登録前に同名の商品が無いことは確認済みなので、見つかったものが新規分
+        if len(created) != 1:
             self.dump("create-item-no-id")
-            raise BaseError(f"登録後の商品IDを取得できませんでした: {p.url}")
-        return m.group(1)
+            raise BaseError(
+                f"登録後の商品IDを特定できません(同名の商品 {len(created)} 件)。BASE 管理画面の商品一覧で確認してください"
+            )
+        return created[0]
 
-    def verify_item(self, item_id: str, *, title: str, price: int, upload_name: str) -> None:
+    def update_item(self, item_id: str, *, description: str, category: str = "") -> None:
+        """登録済みの商品の説明文とカテゴリを更新する(価格・公開設定・ファイルには触れない)。"""
+        p = self.page
+        p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
+        p.wait_for_load_state("networkidle")
+        if "/users/login" in p.url:
+            raise LoginError("セッションが切れました")
+        try:
+            p.fill("#itemDetail_detail", description)
+            if category:
+                self._check_category(category)
+            p.get_by_role("button", name="変更を保存", exact=True).click()
+            p.wait_for_load_state("networkidle")
+            p.wait_for_timeout(2000)
+        except (PWTimeout, BaseError):
+            self.dump(f"item-{item_id}-update-failed")
+            raise
+
+    def _category_checked(self, label: str) -> bool:
+        return bool(self.page.evaluate(
+            """(label) => [...document.querySelectorAll('input[type=checkbox]')].some(el => {
+                 if (el.id === 'orderfirst') return false;
+                 const box = el.closest('label') || el.parentElement;
+                 return !!box && box.innerText.trim() === label && el.checked; })""",
+            label,
+        ))
+
+    def verify_item(self, item_id: str, *, title: str, price: int, upload_name: str,
+                    description: str | None = None, category: str = "") -> None:
         """登録した商品の編集ページを開き直し、商品名・価格・ファイル名が保存されていることを確認する。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
@@ -263,6 +335,12 @@ class BaseClient:
             problems.append(f"価格が違います: {got_price!r}")
         if p.get_by_text(upload_name, exact=False).count() == 0:
             problems.append(f"ファイル名 {upload_name} が表示されていません")
+        if description is not None:
+            norm = lambda t: (t or "").replace("\r\n", "\n").strip()
+            if norm(p.locator("#itemDetail_detail").input_value()) != norm(description):
+                problems.append("説明文が一致しません")
+        if category and not self._category_checked(category):
+            problems.append(f"カテゴリ「{category}」が選択されていません")
         if problems:
             self.dump(f"item-{item_id}-verify-failed")
             raise BaseError(f"商品 {item_id} の登録内容を確認できません: " + " / ".join(problems))
