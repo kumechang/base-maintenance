@@ -36,12 +36,13 @@ def test_prepare_all(tmp_path):
     rows = "".join(f"{i},x\n" for i in range(2000))
     s3.put("csv/au.csv", ("id,v\n" + rows).encode())
     spec = tmp_path / "p.csv"
-    spec.write_text("s3_key,source,name,format,slug\ncsv/au.csv,au,データリスト,CSV,au\n", encoding="utf-8")
+    spec.write_text("s3_key,source,name,format,slug\ncsv/au.csv,au,法人名簿全件データ,CSV,au\n", encoding="utf-8")
     [info] = prepare_all(s3, "b", str(spec), tmp_path / "out")
     assert (info["count"], info["price"]) == (2000, 1400)
     assert (tmp_path / "out/au/image.png").exists()
     saved = json.loads((tmp_path / "out/au/product.json").read_text(encoding="utf-8"))
-    assert "2,000件" in saved["title"] and "1,400円" in saved["description"]
+    assert saved["title"] == "au法人名簿全件データ(CSVデータ/約2,000件)" and saved["columns"] == ["id", "v"]
+    assert "id\nv" in saved["description"] and "約2,000件" in saved["description"]
 
 
 def test_too_few_rows_is_error(tmp_path):
@@ -50,3 +51,22 @@ def test_too_few_rows_is_error(tmp_path):
     spec.write_text("s3_key,source,name\ncsv/au.csv,au,データリスト\n", encoding="utf-8")
     with pytest.raises(ProductError):
         prepare_all(s3, "b", str(spec), tmp_path / "out")
+
+
+@pytest.mark.parametrize("n,expected", [(5185, 5200), (5149, 5100), (5150, 5200), (3000, 3000), (49, 0), (11300, 11300)])
+def test_approx_count(n, expected):
+    from base_sync.products import approx_count
+    assert approx_count(n) == expected
+
+
+def test_title_matches_existing_store_style():
+    from base_sync.products import ProductSpec, build_title
+    p = ProductSpec("k", "au PAY マーケット", "法人名簿全件データ", "CSV", "au")
+    assert build_title(p, 5185) == "au PAY マーケット法人名簿全件データ(CSVデータ/約5,200件)"
+
+
+def test_header_only_never_reads_rows(tmp_path):
+    from base_sync.products import read_header
+    f = tmp_path / "h.csv"
+    f.write_bytes("会社名,住所,電話番号\n山田商店,東京,03\n".encode("cp932"))
+    assert read_header(f) == ["会社名", "住所", "電話番号"]
