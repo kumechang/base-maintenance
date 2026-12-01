@@ -92,3 +92,82 @@ def test_description_and_product_json_include_acquired_date(tmp_path):
     assert first_two[0].endswith("CSVファイルです。")
     assert first_two[1] == "（データ取得日 2026.12.01）"  # 概要の直後の行
     assert "■データ取得日" not in info["description"]
+
+
+def _pii_csv(tmp_path, enc="utf-8-sig", newline="\r\n"):
+    f = tmp_path / "au.csv"
+    rows = ["URL,会社名（商号）,郵便番号,住所,代表者,ストア名,お問い合わせ電話番号,カテゴリー"] + \
+           [f"https://x.example/{i},会社{i},,東京都{i},,店{i},03-0000-000{i}," for i in range(8)]
+    f.write_bytes(newline.join(rows).encode(enc) + newline.encode())
+    return f
+
+
+def test_filled_columns_excludes_all_empty_columns(tmp_path):
+    from base_sync.products import filled_columns
+    assert filled_columns(_pii_csv(tmp_path)) == ["URL", "会社名（商号）", "住所", "ストア名", "お問い合わせ電話番号"]
+
+
+def test_make_sample_csv_keeps_top5_and_format(tmp_path):
+    from base_sync.products import make_sample_csv
+    src = _pii_csv(tmp_path)
+    dest = tmp_path / "sample.csv"
+    assert make_sample_csv(src, dest, 5) == 5
+    raw = dest.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf") and b"\r\n" in raw          # 元と同じ BOM・改行
+    lines = raw.decode("utf-8-sig").split("\r\n")
+    assert lines[0].startswith("URL,") and lines[1].startswith("https://x.example/0,") and lines[5].startswith("https://x.example/4,")
+    assert lines[6] == ""  # 6件目以降は含まない(末尾の改行のみ)
+
+
+def test_make_sample_csv_shift_jis(tmp_path):
+    from base_sync.products import make_sample_csv
+    src = _pii_csv(tmp_path, enc="cp932", newline="\n")
+    dest = tmp_path / "s.csv"
+    make_sample_csv(src, dest, 3)
+    assert dest.read_bytes().decode("cp932").count("\n") == 4  # ヘッダー+3件
+
+
+def test_description_has_sample_link_between_columns_and_delivery():
+    from base_sync.products import ProductSpec, build_description
+    p = ProductSpec("k", "au PAY マーケット", "法人名簿全件データ", "CSV", "au")
+    d = build_description(p, 5185, ["URL", "住所"], None, "https://b.s3.ap-northeast-1.amazonaws.com/sample_aupay.csv")
+    assert d.index("■データに含まれている項目") < d.index("■サンプルデータ") < d.index("■商品送付方法")
+    assert "https://b.s3.ap-northeast-1.amazonaws.com/sample_aupay.csv" in d
+
+
+def test_prepare_excludes_empty_columns_and_creates_sample(tmp_path):
+    s3 = FakeS3()
+    s3.put("csv/au.csv", _pii_csv(tmp_path).read_bytes())
+    # 件数が少なすぎて 0 円にならないよう、行を増やす
+    body = _pii_csv(tmp_path).read_bytes() + b"".join(f"https://x/{i},c,,t,,s,03-1,\r\n".encode() for i in range(200, 1700))
+    s3.put("csv/au.csv", body)
+    spec = tmp_path / "p.csv"
+    spec.write_text("s3_key,source,name,format,slug\ncsv/au.csv,au,法人名簿全件データ,CSV,au\n", encoding="utf-8")
+    [info] = prepare_all(s3, "b", str(spec), tmp_path / "out", "listshop-sample", "ap-northeast-1")
+    assert info["columns"] == ["URL", "会社名（商号）", "住所", "ストア名", "お問い合わせ電話番号"]
+    assert info["empty_columns"] == ["郵便番号", "代表者", "カテゴリー"]
+    assert info["sample_url"] == "https://listshop-sample.s3.ap-northeast-1.amazonaws.com/sample_au.csv"
+    assert "代表者" not in info["description"] and info["sample_url"] in info["description"]
+    assert (tmp_path / "out/au/sample_au.csv").exists() and info["sample_rows"] == 5
+    import json
+    pub = json.loads((tmp_path / "out/au/product.json").read_text(encoding="utf-8"))
+    assert "sample_path" not in pub and "csv_path" not in pub
+
+
+def test_publish_sample_verifies_public_url(tmp_path, monkeypatch):
+    import io, urllib.request
+    from base_sync.products import publish_sample
+    s3 = FakeS3()
+    f = tmp_path / "s.csv"; f.write_bytes(b"a,b\n1,2\n")
+
+    class R(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=0: R(b"a,b\n1,2\n"))
+    publish_sample(s3, "pub", "s.csv", f, "https://pub.s3/s.csv")
+    assert s3.objs["s.csv"][0] == b"a,b\n1,2\n"
+
+    def forbidden(url, timeout=0): raise OSError("HTTP Error 403: Forbidden")
+    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
+    with pytest.raises(ProductError, match="公開URLから取得できません"):
+        publish_sample(s3, "pub", "s.csv", f, "https://pub.s3/s.csv")

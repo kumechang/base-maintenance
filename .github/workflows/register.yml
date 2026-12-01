@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 20
     env:
       S3_BUCKET: ${{ vars.S3_BUCKET }}
+      SAMPLE_BUCKET: ${{ vars.SAMPLE_BUCKET }}  # 未設定なら listshop-sample
+      SAMPLE_REGION: ${{ vars.SAMPLE_REGION }}  # 未設定なら ap-northeast-1
       STATE_KEY: ${{ vars.STATE_KEY }}
       SESSION_KEY: ${{ vars.SESSION_KEY }}
       MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
