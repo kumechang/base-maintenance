@@ -1,24 +1,30 @@
 """コマンドライン。
 
-  python -m base_sync plan              # 差し替え対象を表示(ブラウザ不要)。GitHub Actions 用に pending= を出力
-  python -m base_sync run [--dry-run]   # 差し替えを実行
-  python -m base_sync inspect --item ID # 商品編集画面の構造を調べる(初回の調整用)
+  python -m base_sync plan                  # 差し替え対象を表示(ブラウザ不要)。GitHub Actions 用に pending= を出力
+  python -m base_sync run [--dry-run]       # 差し替えを実行
+  python -m base_sync keepalive             # セッションを使って管理画面を開き、セッションを更新する
+  python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
+  python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import boto3
 
 from .base_client import BaseClient, LoginError, browser_session, pause
 from .mapping import MappingError, load_mapping
-from .s3 import StateStore, parse_s3_uri
+from .s3 import SessionStore, StateStore, parse_s3_uri
 from .sync import Plan, build_plan, execute
 
 DEFAULT_STATE_KEY = ".base-sync/state.json"
+DEFAULT_SESSION_KEY = ".base-sync/session.json"
 
 
 def env(name: str, default: str | None = None, required: bool = False) -> str:
@@ -42,15 +48,23 @@ def gh_summary(text: str) -> None:
             f.write(text + "\n")
 
 
+def _bucket_key(uri_var: str, key_var: str, default_key: str, bucket: str) -> tuple[str, str]:
+    uri = env(uri_var)
+    if uri:
+        return parse_s3_uri(uri)
+    return bucket, env(key_var, default_key)
+
+
+def session_store(s3) -> SessionStore:
+    b, k = _bucket_key("SESSION_S3_URI", "SESSION_KEY", DEFAULT_SESSION_KEY, env("S3_BUCKET", required=True))
+    return SessionStore(s3, b, k)
+
+
 def setup():
     bucket = env("S3_BUCKET", required=True)
     s3 = boto3.client("s3")
-    state_uri = env("STATE_S3_URI")
-    if state_uri:
-        state_bucket, state_key = parse_s3_uri(state_uri)
-    else:
-        state_bucket, state_key = bucket, env("STATE_KEY", DEFAULT_STATE_KEY)
-    state = StateStore(s3, state_bucket, state_key)
+    sb, sk = _bucket_key("STATE_S3_URI", "STATE_KEY", DEFAULT_STATE_KEY, bucket)
+    state = StateStore(s3, sb, sk)
     state.load()
     rows = load_mapping(env("MAPPING_SOURCE", "config/mapping.csv"), s3)
     return s3, bucket, rows, state
@@ -63,6 +77,30 @@ def print_plan(plan: Plan, bucket: str) -> None:
         print(f"最新      商品 {row.base_item_id} ({row.s3_key})")
     for row in plan.missing:
         print(f"WARN     S3 に該当なし: {row.s3_key} (商品 {row.base_item_id})")
+
+
+@contextmanager
+def base_session(s3):
+    """S3 に保存したセッションで BASE にログイン済みの BaseClient を渡し、終了時にセッションを更新保存する。"""
+    store = session_store(s3)
+    with tempfile.TemporaryDirectory(prefix="base-session-") as tmp:
+        state_file = str(Path(tmp) / "session.json")
+        if not store.fetch(state_file):
+            raise LoginError(
+                f"セッションが S3 にありません(s3://{store.bucket}/{store.key})。"
+                "手元で `python -m base_sync login-local --upload` を実行してください。"
+            )
+        with browser_session(headless=env("HEADLESS", "1") != "0", storage_state=state_file) as page:
+            client = BaseClient(page, Path(env("DEBUG_DIR", "debug")))
+            client.ensure_session()
+            try:
+                yield client
+            finally:
+                # 使うたびにセッション(Cookie)を更新して保存し、有効期限を延ばす
+                try:
+                    store.store(json.dumps(page.context.storage_state()).encode("utf-8"))
+                except Exception as e:
+                    print(f"WARN  セッションの更新保存に失敗: {e}")
 
 
 def cmd_plan(_args) -> int:
@@ -84,23 +122,17 @@ def cmd_run(args) -> int:
     if plan.pending and args.dry_run:
         print("dry-run: BASE には何も変更しません")
     elif plan.pending:
-        debug_dir = Path(env("DEBUG_DIR", "debug"))
-        with browser_session(
-            headless=env("HEADLESS", "1") != "0", storage_state=env("BASE_STORAGE_STATE") or None
-        ) as page:
-            client = BaseClient(page, debug_dir)
-            try:
-                client.ensure_login(env("BASE_EMAIL", required=True), env("BASE_PASSWORD", required=True))
-            except LoginError as e:
-                print(f"FAIL  {e}")
-                gh_summary(f"### BASE 差し替え失敗\n{e}")
-                return 1
+        try:
+            with base_session(s3) as client:
+                def replace(item_id, path, name):
+                    client.replace_file(item_id, path, name)
+                    pause(2)  # 連続操作でBASE側に負荷をかけない
 
-            def replace(item_id, path, name):
-                client.replace_file(item_id, path, name)
-                pause(2)  # 連続操作でBASE側に負荷をかけない
-
-            errors += execute(s3, bucket, plan, state, replace)
+                errors += execute(s3, bucket, plan, state, replace)
+        except LoginError as e:
+            print(f"FAIL  {e}")
+            gh_summary(f"### BASE 差し替え失敗\n{e}")
+            return 1
 
     gh_summary(
         f"### BASE 差し替え結果\n- 差し替え対象: {len(plan.pending)} / 最新: {len(plan.up_to_date)} / 失敗: {len(errors)}"
@@ -109,13 +141,40 @@ def cmd_run(args) -> int:
     return 1 if errors else 0
 
 
+def cmd_keepalive(_args) -> int:
+    try:
+        with base_session(boto3.client("s3")):
+            pass
+    except LoginError as e:
+        print(f"FAIL  {e}")
+        gh_summary(f"### BASE セッション切れ\n{e}")
+        return 1
+    return 0
+
+
 def cmd_inspect(args) -> int:
-    debug_dir = Path(env("DEBUG_DIR", "debug"))
-    with browser_session(headless=env("HEADLESS", "1") != "0", storage_state=env("BASE_STORAGE_STATE") or None) as page:
-        client = BaseClient(page, debug_dir)
-        client.ensure_login(env("BASE_EMAIL", required=True), env("BASE_PASSWORD", required=True))
+    with base_session(boto3.client("s3")) as client:
         client.inspect_item(args.item)
-    print(f"スクリーンショット/HTML を {debug_dir}/ に保存しました")
+    print(f"スクリーンショット/HTML を {env('DEBUG_DIR', 'debug')}/ に保存しました")
+    return 0
+
+
+def cmd_login_local(args) -> int:
+    """手元PC用。ブラウザを表示し、メール認証まで人が行ってセッションを保存する。"""
+    out = Path(args.out)
+    with browser_session(headless=False) as page:
+        client = BaseClient(page, Path(env("DEBUG_DIR", "debug")))
+        client.interactive_login(env("BASE_EMAIL"), env("BASE_PASSWORD"))
+        data = json.dumps(page.context.storage_state())
+    out.write_text(data, encoding="utf-8")
+    out.chmod(0o600)
+    print(f"セッションを {out} に保存しました(パスワード同等の機密です。リポジトリにコミットしないでください)")
+    if args.upload:
+        store = session_store(boto3.client("s3"))
+        store.store(data.encode("utf-8"))
+        print(f"s3://{store.bucket}/{store.key} にアップロードしました")
+    else:
+        print("S3 の .base-sync/session.json に置いてください(--upload を付けると自動で行います)")
     return 0
 
 
@@ -126,9 +185,14 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run")
     r.add_argument("--dry-run", action="store_true", help="S3 の確認のみ。BASE は操作しない")
     r.set_defaults(func=cmd_run)
+    sub.add_parser("keepalive").set_defaults(func=cmd_keepalive)
     i = sub.add_parser("inspect")
     i.add_argument("--item", required=True, help="BASE の商品ID")
     i.set_defaults(func=cmd_inspect)
+    l = sub.add_parser("login-local")
+    l.add_argument("--out", default="storage_state.json")
+    l.add_argument("--upload", action="store_true", help="S3 にもアップロードする(S3_BUCKET と AWS 認証情報が必要)")
+    l.set_defaults(func=cmd_login_local)
     args = ap.parse_args(argv)
     try:
         return args.func(args)

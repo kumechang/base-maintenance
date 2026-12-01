@@ -50,6 +50,10 @@ class LoginError(BaseError):
     pass
 
 
+class SessionExpired(LoginError):
+    pass
+
+
 class BaseClient:
     def __init__(self, page: Page, debug_dir: Path):
         self.page = page
@@ -69,31 +73,35 @@ class BaseClient:
         except Exception as e:  # デバッグ出力の失敗で本処理を隠さない
             print(f"  (debug dump failed: {e})")
 
-    # ---- ログイン ----
+    # ---- ログイン / セッション ----
+    # BASE のログインにはメール認証が必要なため、Actions 上ではパスワードログインしない。
+    # 人が一度だけ手元でログイン(メール認証込み)して保存したセッションを使い回す。
     def _logged_in(self) -> bool:
         return "/users/login" not in self.page.url and self.page.url.startswith(ADMIN_ORIGIN)
 
-    def ensure_login(self, email: str, password: str) -> None:
+    def ensure_session(self) -> None:
         p = self.page
         p.goto(ADMIN_ORIGIN + "/", wait_until="domcontentloaded")
         p.wait_for_load_state("networkidle")
-        if self._logged_in():
-            print("login: 既存セッションを利用")
-            return
+        if not self._logged_in():
+            self.dump("session-expired")
+            raise SessionExpired(
+                "保存したセッションが無効です(期限切れ)。手元で `python -m base_sync login-local --upload` を"
+                "実行して、メール認証つきでログインし直してください。"
+            )
+        print("session: OK")
+
+    def interactive_login(self, email: str = "", password: str = "") -> None:
+        """手元PCで使う。メール/パスワードを入力し、メール認証は人が行い、完了後に Enter を押す。"""
+        p = self.page
         p.goto(LOGIN_URL, wait_until="domcontentloaded")
-        p.fill("#mail", email)
-        p.fill("#pass", password)
-        p.get_by_role("button", name="ログイン", exact=True).click()
-        try:
-            p.wait_for_url(lambda u: "/users/login" not in u, timeout=30_000)
-        except PWTimeout:
-            self.dump("login-failed")
-            raise LoginError(
-                "ログインできませんでした。パスワード誤り、または CAPTCHA/二段階認証が要求されている可能性があります"
-                "(debug/login-failed.png を確認)。README の「ログインできない場合」を参照してください。"
-            ) from None
-        p.wait_for_load_state("networkidle")
-        print("login: OK")
+        if email and password:
+            p.fill("#mail", email)
+            p.fill("#pass", password)
+            p.get_by_role("button", name="ログイン", exact=True).click()
+        print("ブラウザでログインし、メールで届く認証(コード/リンク)まで完了して管理画面が表示されたら、")
+        input("ここで Enter を押してください > ")
+        self.ensure_session()
 
     # ---- 商品のデジタルコンテンツ差し替え ----
     def _locate_file_input(self):

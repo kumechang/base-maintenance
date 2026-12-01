@@ -79,7 +79,8 @@ def test_replace_file_flow(server, tmp_path):
     csv.write_text("id,name\n1,x\n", encoding="utf-8")
     with base_client.browser_session() as page:
         c = base_client.BaseClient(page, tmp_path / "debug")
-        c.ensure_login("a@example.com", "pw")
+        STORE["logged_in"] = True  # 保存済みセッションでログイン済みの状態を模す
+        c.ensure_session()
         c.replace_file("42", csv, "products.csv")
     assert STORE["file"] == "products.csv"
 
@@ -92,7 +93,42 @@ def test_save_not_reflected_is_detected(server, tmp_path, monkeypatch):
     csv.write_text("a\n", encoding="utf-8")
     with base_client.browser_session() as page:
         c = base_client.BaseClient(page, tmp_path / "debug")
-        c.ensure_login("a@example.com", "pw")
+        STORE["logged_in"] = True
+        c.ensure_session()
         monkeypatch.setattr(c, "_click_save", lambda: None)  # 保存し忘れ → 検証で失敗するはず
         with pytest.raises(base_client.BaseError):
             c.replace_file("42", csv, "x.csv")
+
+
+def test_expired_session_is_reported(server, tmp_path):
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    with base_client.browser_session() as page:
+        c = base_client.BaseClient(page, tmp_path / "debug")  # 未ログイン = セッション切れ
+        with pytest.raises(base_client.SessionExpired):
+            c.ensure_session()
+
+
+def test_base_session_roundtrip_via_s3(server, tmp_path, monkeypatch):
+    """S3 のセッションを取得 → 管理画面を開く → 更新したセッションを S3 に書き戻す。"""
+    import importlib
+    from base_sync import base_client, cli
+    from tests.fakes import FakeS3
+    importlib.reload(base_client)
+    monkeypatch.setattr(cli, "BaseClient", base_client.BaseClient)
+    monkeypatch.setattr(cli, "browser_session", base_client.browser_session)
+    monkeypatch.setenv("S3_BUCKET", "b")
+    monkeypatch.setenv("DEBUG_DIR", str(tmp_path / "debug"))
+
+    s3 = FakeS3()
+    # セッションが無い → 案内つきエラー
+    with pytest.raises(cli.LoginError, match="login-local"):
+        with cli.base_session(s3):
+            pass
+
+    s3.put(".base-sync/session.json", b'{"cookies": [], "origins": []}')
+    STORE["logged_in"] = True
+    with cli.base_session(s3) as client:
+        assert client._logged_in()
+    assert b"cookies" in s3.objs[".base-sync/session.json"][0]

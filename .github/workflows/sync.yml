@@ -3,12 +3,13 @@ name: S3 → BASE 差し替え
 on:
   schedule:
     - cron: "17 * * * *" # 毎時17分(UTC)。頻度を下げるほど Actions の無料枠に余裕が出ます
+    - cron: "43 0 * * *" # 毎日1回、保存済みセッションで管理画面を開いてセッションを延命(keepalive)
   workflow_dispatch:
     inputs:
       mode:
-        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用)"
+        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認"
         type: choice
-        options: [sync, dry-run, inspect]
+        options: [sync, dry-run, inspect, keepalive]
         default: dry-run
       item:
         description: "inspect 用: BASE の商品ID"
@@ -28,12 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      MODE: ${{ inputs.mode || 'sync' }}
+      MODE: ${{ inputs.mode || (github.event.schedule == '43 0 * * *' && 'keepalive' || 'sync') }}
       S3_BUCKET: ${{ vars.S3_BUCKET }}
       STATE_KEY: ${{ vars.STATE_KEY }}
       MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
-      BASE_EMAIL: ${{ secrets.BASE_EMAIL }}
-      BASE_PASSWORD: ${{ secrets.BASE_PASSWORD }}
+      SESSION_KEY: ${{ vars.SESSION_KEY }}
       # 管理画面の作りに合わせて調整が必要な場合のみ設定(README 参照)
       BASE_FILE_INPUT_SELECTOR: ${{ vars.BASE_FILE_INPUT_SELECTOR }}
       BASE_DELETE_FILE_SELECTOR: ${{ vars.BASE_DELETE_FILE_SELECTOR }}
@@ -57,14 +57,14 @@ jobs:
       # 1) S3 を見て差し替え対象があるか確認(ブラウザ不要・数秒)
       - name: plan
         id: plan
-        if: env.MODE != 'inspect'
+        if: env.MODE == 'sync' || env.MODE == 'dry-run'
         run: python -m base_sync plan
         env:
           PYTHONPATH: src
 
       # 2) 対象があるときだけブラウザを用意して実行(何もない回は課金時間をほぼ使わない)
       - name: Playwright のブラウザをインストール
-        if: env.MODE == 'inspect' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
+        if: env.MODE == 'inspect' || env.MODE == 'keepalive' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
         run: python -m playwright install --with-deps chromium
 
       - name: 差し替え実行
@@ -76,6 +76,12 @@ jobs:
       - name: dry-run
         if: env.MODE == 'dry-run'
         run: python -m base_sync run --dry-run
+        env:
+          PYTHONPATH: src
+
+      - name: セッション確認(keepalive)
+        if: env.MODE == 'keepalive'
+        run: python -m base_sync keepalive
         env:
           PYTHONPATH: src
 

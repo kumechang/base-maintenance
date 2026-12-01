@@ -88,3 +88,28 @@ class StateStore:
         self.s3.put_object(
             Bucket=self.bucket, Key=self.key, Body=body.encode("utf-8"), ContentType="application/json"
         )
+
+
+class SessionStore:
+    """ログイン済みブラウザのセッション(Playwright storage_state)を S3 に暗号化して保存する。
+
+    中身はログイン状態そのもの(パスワード同等)なので、非公開バケットに置き、権限を絞ること。
+    """
+
+    def __init__(self, s3, bucket: str, key: str):
+        self.s3, self.bucket, self.key = s3, bucket, key
+
+    def fetch(self, dest_path: str) -> bool:
+        try:
+            body = self.s3.get_object(Bucket=self.bucket, Key=self.key)["Body"].read()
+        except self.s3.exceptions.NoSuchKey:
+            return False
+        with open(dest_path, "wb") as f:
+            f.write(body)
+        return True
+
+    def store(self, data: bytes) -> None:
+        self.s3.put_object(
+            Bucket=self.bucket, Key=self.key, Body=data,
+            ContentType="application/json", ServerSideEncryption="AES256",
+        )

@@ -6,7 +6,9 @@ GitHub Actions で定期実行するので、サーバー常駐は不要です�
 ```
 S3 (新しい CSV) ──▶ GitHub Actions (毎時) ──▶ BASE 管理画面 (ブラウザ自動操作でファイル差し替え)
                        │  config/mapping.csv で「どの CSV → どの商品」を判定
-                       └─ 反映済みの目印(ETag)を S3 の state.json に保存 → 変更があった分だけ処理
+                       ├─ 反映済みの目印(ETag)を S3 の state.json に保存 → 変更があった分だけ処理
+                       └─ BASE のログイン済みセッションを S3 の session.json に保存して使い回す
+                          (メール認証は手元で1回だけ人が行う)
 ```
 
 > **BASE 公式 API では、デジタルコンテンツのファイルを差し替えられません。**
@@ -17,7 +19,7 @@ S3 (新しい CSV) ──▶ GitHub Actions (毎時) ──▶ BASE 管理画面
 - ログイン画面(`#mail` / `#pass` / 「ログイン」ボタン)は実画面で確認済みです。
 - **ログイン後の商品編集画面(デジタルコンテンツ欄)は、ショップのログインが必要なため未確認です。** 開発中は画面を模したモックで流れだけをテストしています。
 - 初回は必ず下記「初回セットアップ」の手順 5(`dry-run` → `inspect` → 1商品で実行)で確認してください。
-- BASE がログイン時に CAPTCHA や二段階認証を要求すると、自動ログインできません(後述)。
+- **BASE のログインにはメール認証が必要**なため、Actions がパスワードでログインすることはできません。人が手元で認証したセッションを保存して使い回します(下記)。セッションがどれくらいの期間有効かは、実際に運用してみないと分かりません。
 
 ## 初回セットアップ
 
@@ -56,15 +58,27 @@ private リポジトリの無料枠は月 2,000 分です。何も差し替え�
    CSV 側には書き込み権限を与えません。状態ファイル(`.base-sync/state.json`)を別バケットに置きたい場合は、変数 `STATE_S3_URI` に `s3://別バケット/パス` を指定してください。
 
 ### 3. GitHub に設定を登録する
-Settings → Secrets and variables → Actions
+Settings → Secrets and variables → Actions → Variables
 
-| 種類 | 名前 | 内容 |
-|---|---|---|
-| Secret | `BASE_EMAIL` | BASE 管理画面のログインメールアドレス |
-| Secret | `BASE_PASSWORD` | 同パスワード |
-| Variable | `AWS_ROLE_ARN` | 手順 2 のロール ARN |
-| Variable | `AWS_REGION` | 省略時 `ap-northeast-1` |
-| Variable | `S3_BUCKET` | CSV が届くバケット名 |
+| 名前 | 内容 |
+|---|---|
+| `AWS_ROLE_ARN` | 手順 2 のロール ARN |
+| `AWS_REGION` | 省略時 `ap-northeast-1` |
+| `S3_BUCKET` | CSV が届くバケット名 |
+
+BASE のパスワードは GitHub には登録しません(メール認証が必要でパスワードだけでは入れないため)。
+
+### 3.5 BASE にログインしてセッションを保存する(手元PCで1回)
+メール認証を人が行い、ログイン済みのセッションを S3 に保存します。手元に Python と AWS の認証情報(上記バケットの `.base-sync/` に書き込める権限)が必要です。
+```bash
+pip install -r requirements.txt && python -m playwright install chromium
+export PYTHONPATH=src S3_BUCKET=<bucket>
+python -m base_sync login-local --upload
+```
+ブラウザが開くので、メール/パスワードを入力し、届いたメールの認証(コードまたはリンク)を完了して管理画面が表示されたら、ターミナルで Enter を押します。セッションは `s3://<bucket>/.base-sync/session.json` に暗号化(SSE-S3)して保存されます。
+- AWS の認証情報を手元に置きたくない場合は、`--upload` なしで実行して作られる `storage_state.json` を、AWS コンソールから同じ場所へアップロードしてください。
+- このセッションは **BASE 管理画面にログインできる権限そのもの**です。バケットは非公開にし、`.base-sync/` へのアクセスは上記ロールと自分だけに絞ってください。リポジトリにはコミットしないでください(`.gitignore` 済み)。
+- 実行のたびに、更新されたセッションを S3 に書き戻して有効期限を延ばします。差し替えがない日も、毎日1回 `keepalive`(管理画面を開くだけ)が走ります。
 
 ### 4. 対応表 `config/mapping.csv` を書く
 ```csv
@@ -80,8 +94,9 @@ csv/sales-latest.csv,123456790,
 ### 5. 動作確認(必ずこの順で)
 Actions タブ → 「S3 → BASE 差し替え」→ Run workflow
 1. `mode = dry-run`: S3 と対応表の突き合わせだけ(BASE は触りません)。差し替え対象が想定どおり表示されるか確認。
-2. `mode = inspect`、`item = <商品ID>`: BASE にログインして商品編集画面を開き、`debug` artifact にスクリーンショットと HTML を保存、ファイル入力欄とボタンの一覧をログに出します。ログインできること、デジタルコンテンツ欄が見つかることを確認。
-3. 対応表を **1 商品だけ**にして `mode = sync` で実行 → BASE 管理画面で差し替わったか目視確認。問題なければ全商品を対応表に。以後は毎時の自動実行です。
+2. `mode = keepalive`: 保存したセッションで管理画面に入れるか確認。
+3. `mode = inspect`、`item = <商品ID>`: 保存したセッションで商品編集画面を開き、`debug` artifact にスクリーンショットと HTML を保存、ファイル入力欄とボタンの一覧をログに出します。デジタルコンテンツ欄が見つかることを確認。
+4. 対応表を **1 商品だけ**にして `mode = sync` で実行 → BASE 管理画面で差し替わったか目視確認。問題なければ全商品を対応表に。以後は毎時の自動実行です。
 
 ## 画面の作りが想定と違うとき(Variables で調整)
 コードを直さずに、次の Variables で合わせられます。`inspect` の出力を見て設定してください。
@@ -95,12 +110,10 @@ Actions タブ → 「S3 → BASE 差し替え」→ Run workflow
 
 保存後は商品編集ページを再読み込みし、アップロードしたファイル名が表示されていることまで確認して成功扱いにします(確認できなければ失敗)。
 
-## ログインできない場合
-GitHub Actions のIPからのログインで CAPTCHA・二段階認証・メール認証が出ると自動化できません(`debug` の `login-failed.png` で確認)。
-その場合の選択肢:
-- ブラウザでログイン済みの Playwright の `storage_state` を取得し、環境変数 `BASE_STORAGE_STATE` で渡す(セッション切れのたびに再取得が必要)。
-- GitHub Actions ではなく、固定 IP の自前環境(自宅 PC や小さな VM)で同じコマンドを cron 実行する。
-  このプログラムは `python -m base_sync run` が単体で動くので、環境変数さえ設定すればどこでも動きます。
+## セッションが切れたとき
+`session-expired` というエラーでジョブが赤くなり、GitHub から通知が届きます(`debug` の `session-expired.png` も保存されます)。手順 3.5 の `login-local --upload` をもう一度実行すれば復旧します。頻繁に切れる場合(たとえば数日おき)、この方式は運用の手間が大きいので、次のどちらかを検討してください。
+- 認証メールを自動で読み取る(IMAP / Gmail API などでコードやリンクを取得)。メールボックスへのアクセス権をもう1つ預けることになります。
+- GitHub Actions ではなく、手元の PC や小さな VM に常駐させて、同じコマンドを cron で実行する(ブラウザのログイン状態を保てます)。
 
 ## 動作の仕様
 - 「反映済み」の判定は S3 の ETag(と、対応キー)。同じ CSV を二重に差し替えません。反映するたびに `.base-sync/state.json` を更新するので、途中で失敗しても反映済みの分はやり直しません。
@@ -117,7 +130,7 @@ python -m playwright install chromium
 python -m pytest
 ```
 ```bash
-export PYTHONPATH=src S3_BUCKET=<bucket> BASE_EMAIL=... BASE_PASSWORD=...   # AWS 認証情報も必要
+export PYTHONPATH=src S3_BUCKET=<bucket>   # AWS 認証情報も必要。事前に login-local --upload でセッションを保存
 python -m base_sync plan
 python -m base_sync run --dry-run
 HEADLESS=0 python -m base_sync inspect --item <商品ID>   # ブラウザを表示して確認
@@ -130,7 +143,7 @@ src/base_sync/
   s3.py           最新オブジェクト探索 / ダウンロード / 状態(state)保存
   sync.py         差し替え計画の作成と実行
   base_client.py  BASE 管理画面の操作(Playwright)
-  cli.py          plan / run / inspect
+  cli.py          plan / run / keepalive / inspect / login-local
 config/mapping.csv   対応表
 .github/workflows/sync.yml
 tests/

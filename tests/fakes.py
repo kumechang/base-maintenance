@@ -48,5 +48,5 @@ class FakeS3:
         import io
         return {"Body": io.BytesIO(self.objs[Key][0])}
 
-    def put_object(self, Bucket, Key, Body, ContentType=None):
+    def put_object(self, Bucket, Key, Body, ContentType=None, **kw):
         self.put(Key, Body)
