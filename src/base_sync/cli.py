@@ -7,6 +7,7 @@
   python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
   python -m base_sync prepare [--spec config/products.csv] [--out products]  # S3のCSVから件数・金額・商品画像を作る
   python -m base_sync register [--dry-run] [--publish]  # 商品を BASE に新規登録(既定は非公開)
+  python -m base_sync sample [--rows 5]     # CSV の個人情報を伏せた見本を表示(元の値は出力しない)
   python -m base_sync images [--spec config/images.csv] [--out images]  # 商品画像(PNG)を生成
 """
 from __future__ import annotations
@@ -279,6 +280,14 @@ def cmd_register(args) -> int:
     return 1 if errors else 0
 
 
+def cmd_sample(args) -> int:
+    from .sample import sample_products
+
+    for text in sample_products(boto3.client("s3"), env("S3_BUCKET", required=True), args.spec, args.rows):
+        print(text)
+    return 0
+
+
 def cmd_images(args) -> int:
     from .images import ImageSpecError, load_specs, render_all
 
@@ -318,6 +327,10 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--dry-run", action="store_true", help="登録内容の確認のみ。BASE には何も登録しない")
     rg.add_argument("--publish", action="store_true", help="公開状態で登録する(既定は非公開)")
     rg.set_defaults(func=cmd_register)
+    sm = sub.add_parser("sample", help="CSV の個人情報を伏せた見本(形式・列・先頭の行)を表示")
+    sm.add_argument("--spec", default="config/products.csv")
+    sm.add_argument("--rows", type=int, default=5)
+    sm.set_defaults(func=cmd_sample)
     im = sub.add_parser("images", help="商品画像(1280x1280 PNG)を生成")
     im.add_argument("--spec", default="config/images.csv")
     im.add_argument("--out", default="images")

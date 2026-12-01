@@ -1,0 +1,35 @@
+name: CSVの見本(個人情報を伏せて表示)
+
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: "表示する行数"
+        default: "5"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+      # 出力は、すべてのセルを文字の種類で置き換えた見本のみ(元の値は出力しない)。ログは public で誰でも読める
+      - run: python -m base_sync sample --rows "$ROWS"
+        env:
+          PYTHONPATH: src
+          ROWS: ${{ inputs.rows }}

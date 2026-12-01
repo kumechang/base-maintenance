@@ -1,0 +1,50 @@
+import pytest
+
+from base_sync.sample import inspect_csv, mask_cell, render
+
+
+@pytest.mark.parametrize("raw,masked", [
+    ("090-1234-5678", "999-9999-9999"),
+    ("taro@example.com", "xxxx@xxxxxxx.xxx"),
+    ("山田太郎", "●●●●"),
+    ("Tokyo ABC-12", "Xxxxx XXX-99"),
+    ("１２３", "●●●"),  # 全角数字も伏せる
+    ("", ""),
+])
+def test_mask_cell(raw, masked):
+    assert mask_cell(raw) == masked
+
+
+def test_long_cell_is_truncated():
+    assert mask_cell("あ" * 100) == "●" * 40 + "…"
+
+
+def test_no_raw_value_ever_appears_in_output(tmp_path):
+    """見本には、元の個人情報(氏名・電話・メール・住所・会社名・URL)が1文字も出ないこと。"""
+    f = tmp_path / "a.csv"
+    rows = [
+        "URL,会社名（商号）,郵便番号,住所,代表者,お問い合わせ電話番号,お問い合わせメールアドレス,未知の新しい列,カテゴリー",
+        "https://shop.example.jp/hanako,株式会社花子商店,150-0001,東京都渋谷区神宮前1-2-3,山田花子,03-1234-5678,hanako@secret-mail.jp,秘密のメモ,食品",
+        "https://shop.example.jp/taro,,,大阪府大阪市北区1-1,佐藤太郎,090-9999-0000,,,雑貨",
+    ]
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    text = render(inspect_csv(f, 5), "test")
+    for secret in ["hanako", "株式会社花子商店", "150-0001", "渋谷区", "山田花子", "03-1234-5678", "secret-mail", "秘密のメモ",
+                   "大阪市", "佐藤太郎", "090-9999-0000", "shop.example.jp", "神宮前"]:
+        assert secret not in text, f"{secret!r} が出力に含まれています"
+    assert "食品" in text and "雑貨" in text  # カテゴリーだけはそのまま
+    assert "データ行: 2" in text and "文字コード: UTF-8" in text
+
+
+def test_shift_jis_and_crlf_detected(tmp_path):
+    f = tmp_path / "s.csv"
+    f.write_bytes("会社名,電話\r\n山田商店,03-1111-2222\r\n".encode("cp932"))
+    info = inspect_csv(f)
+    assert info["encoding"].startswith("Shift_JIS") and info["newline"] == "CRLF" and info["rows"] == 1
+    assert "山田" not in render(info, "t") and "03-1111" not in render(info, "t")
+
+
+def test_fill_rate(tmp_path):
+    f = tmp_path / "f.csv"
+    f.write_text("a,b\n1,\n2,x\n3,\n4,\n", encoding="utf-8")
+    assert inspect_csv(f)["fill_rate"] == [100, 25]
