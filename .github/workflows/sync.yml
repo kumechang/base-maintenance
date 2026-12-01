@@ -38,6 +38,10 @@ jobs:
       MODE: ${{ inputs.mode || (github.event.schedule == '43 0 * * *' && 'keepalive' || 'sync') }}
       S3_BUCKET: ${{ vars.S3_BUCKET }}
       STATE_KEY: ${{ vars.STATE_KEY }}
+      # config/products.csv に載っている商品は、差し替え時に商品名・金額・説明文(取得日/件数/項目)・サンプルも更新する
+      SAMPLE_BUCKET: ${{ vars.SAMPLE_BUCKET }}  # 未設定なら listshop-sample
+      SAMPLE_REGION: ${{ vars.SAMPLE_REGION }}  # 未設定なら ap-northeast-1
+      SYNC_PUBLISH: ${{ vars.SYNC_PUBLISH }}    # 0 を設定すると、更新時に公開状態へ切り替えない(既定は公開)
       MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
       SESSION_KEY: ${{ vars.SESSION_KEY }}
       # 管理画面の作りに合わせて調整が必要な場合のみ設定(README 参照)

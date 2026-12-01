@@ -197,6 +197,48 @@ def build_description(p: ProductSpec, count: int, columns: list[str], acquired=N
     return "\n\n".join(parts)
 
 
+def build_info(p: ProductSpec, local: Path, obj, out_dir: Path, sample_bucket: str = "",
+               sample_region: str = "ap-northeast-1", with_image: bool = True) -> dict:
+    """ダウンロード済みの CSV(local)と S3 オブジェクト(obj)から、BASE に載せる内容(商品名・金額・説明文・画像・サンプル)を作る。"""
+    count = count_records(local)
+    header_cols = read_header(local)
+    columns = filled_columns(local)  # 全行が空欄の列は説明文に載せない
+    empty_cols = [c for c in header_cols if c not in columns]
+    price = compute_price(count)
+    acquired = acquired_date(obj.last_modified)
+    if price <= 0:
+        raise ProductError(f"{obj.key}: 件数 {count} では金額が 0 円になります(143件未満)")
+    dest = out_dir / p.slug
+    dest.mkdir(parents=True, exist_ok=True)
+    if with_image:
+        render_all(
+            [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source, acquired.strftime("%Y.%m.%d"))], dest
+        )
+    sample_rows = make_sample_csv(local, dest / p.sample_name)
+    link = sample_url(sample_bucket, sample_region, p.sample_name) if sample_bucket else ""
+    info = {
+        "title": build_title(p, count),
+        "source": p.source, "name": p.name, "format": p.fmt,
+        "count": count, "count_display": approx_count(count), "price": price,
+        "columns": columns,
+        "acquired_on": acquired.isoformat(),
+        "description": build_description(p, count, columns, acquired, link),
+        "s3_key": obj.key, "s3_etag": obj.etag,
+        "csv_filename": p.upload_name,
+        "image": "image.png",
+        "empty_columns": empty_cols,
+        "sample_name": p.sample_name, "sample_rows": sample_rows, "sample_url": link,
+        "sample_path": str(dest / p.sample_name),
+    }
+    if local != dest / p.upload_name:
+        shutil.copyfile(local, dest / p.upload_name)  # BASE へのアップロード用(Actions の成果物には含めない)
+    info.update(slug=p.slug, upload_name=p.upload_name, stock=p.stock, category=p.category,
+                csv_path=str(dest / p.upload_name), image_path=str(dest / "image.png"))
+    info_public = {k: v for k, v in info.items() if k not in ("csv_path", "image_path", "sample_path")}
+    (dest / "product.json").write_text(json.dumps(info_public, ensure_ascii=False, indent=2), encoding="utf-8")
+    return info
+
+
 def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path, sample_bucket: str = "", sample_region: str = "ap-northeast-1") -> list[dict]:
     results = []
     with tempfile.TemporaryDirectory(prefix="base-prepare-") as tmp:
@@ -206,41 +248,7 @@ def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path, sample_bucket: s
                 raise ProductError(f"S3 に見つかりません: s3://{bucket}/{p.s3_key}")
             local = Path(tmp) / PurePosixPath(obj.key).name
             download(s3, bucket, obj, str(local))
-            count = count_records(local)
-            header_cols = read_header(local)
-            columns = filled_columns(local)  # 全行が空欄の列は説明文に載せない
-            empty_cols = [c for c in header_cols if c not in columns]
-            price = compute_price(count)
-            acquired = acquired_date(obj.last_modified)
-            if price <= 0:
-                raise ProductError(f"{obj.key}: 件数 {count} では金額が 0 円になります(143件未満)")
-            dest = out_dir / p.slug
-            dest.mkdir(parents=True, exist_ok=True)
-            render_all(
-                [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source, acquired.strftime("%Y.%m.%d"))], dest
-            )
-            info = {
-                "title": build_title(p, count),
-                "source": p.source, "name": p.name, "format": p.fmt,
-                "count": count, "count_display": approx_count(count), "price": price,
-                "columns": columns,
-                "acquired_on": acquired.isoformat(),
-                "description": build_description(p, count, columns, acquired),
-                "s3_key": obj.key, "s3_etag": obj.etag,
-                "csv_filename": p.upload_name,
-                "image": "image.png",
-            }
-            sample_rows = make_sample_csv(local, dest / p.sample_name)
-            link = sample_url(sample_bucket, sample_region, p.sample_name) if sample_bucket else ""
-            info["description"] = build_description(p, count, columns, acquired, link)
-            info["empty_columns"] = empty_cols
-            info.update(sample_name=p.sample_name, sample_rows=sample_rows, sample_url=link,
-                        sample_path=str(dest / p.sample_name))
-            shutil.copyfile(local, dest / p.upload_name)  # BASE へのアップロード用(Actions の成果物には含めない)
-            info.update(slug=p.slug, upload_name=p.upload_name, stock=p.stock, category=p.category,
-                        csv_path=str(dest / p.upload_name), image_path=str(dest / "image.png"))
-            info_public = {k: v for k, v in info.items() if k not in ("csv_path", "image_path", "sample_path")}
-            (dest / "product.json").write_text(json.dumps(info_public, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"OK    {info['title']} → ¥{price:,}  ({dest}/)")
+            info = build_info(p, local, obj, out_dir, sample_bucket, sample_region)
+            print(f"OK    {info['title']} → ¥{info['price']:,}  ({out_dir / p.slug}/)")
             results.append(info)
     return results

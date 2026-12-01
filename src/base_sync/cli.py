@@ -128,6 +128,24 @@ def cmd_plan(_args) -> int:
     return 1 if plan.never_synced_missing else 0
 
 
+def update_item_and_verify(client, item_id: str, i: dict, publish: bool | None) -> None:
+    """登録済みの商品を最新の内容(商品名・金額・説明文・カテゴリ・公開設定)に更新し、保存されたことを確認する。ファイルには触れない。"""
+    client.update_item(item_id, description=i["description"], category=i["category"],
+                       title=i["title"], price=i["price"], publish=publish)
+    client.verify_item(item_id, title=i["title"], price=i["price"], upload_name=i["upload_name"],
+                       description=i["description"], category=i["category"], public=publish)
+
+
+def load_sync_products() -> dict:
+    """差し替え時に商品名・金額・説明文も更新する商品(config/products.csv)を、S3 キー → 定義 で返す。ファイルが無ければ空。"""
+    from .products import load_products
+
+    path = env("PRODUCTS_SPEC", "config/products.csv")
+    if not Path(path).exists():
+        return {}
+    return {p.s3_key: p for p in load_products(path)}
+
+
 def cmd_run(args) -> int:
     s3, bucket, rows, state = setup()
     plan = build_plan(s3, bucket, rows, state)
@@ -141,8 +159,26 @@ def cmd_run(args) -> int:
     elif plan.pending:
         try:
             with base_session(s3) as client:
+                from .products import build_info, publish_sample
+
+                products = load_sync_products()
+                by_item = {row.base_item_id: (row, obj) for row, obj in plan.pending}
+                auto_publish = env("SYNC_PUBLISH", "1") != "0"  # 自動更新した商品は公開状態にする
+                sample_bucket, sample_region = sample_config()
+
                 def replace(item_id, path, name):
+                    row, obj = by_item[item_id]
+                    spec = products.get(row.s3_key)
+                    info = None
+                    if spec:  # 商品名・金額・説明文(取得日・件数・項目)・サンプルも新しい CSV に合わせる
+                        with tempfile.TemporaryDirectory(prefix="base-info-") as out:
+                            info = build_info(spec, Path(path), obj, Path(out), sample_bucket, sample_region, with_image=False)
+                        publish_sample(s3, sample_bucket, info["sample_name"], Path(info["sample_path"]), info["sample_url"])
                     client.replace_file(item_id, path, name)
+                    if info:
+                        update_item_and_verify(client, item_id, info, True if auto_publish else None)
+                        print(f"OK    商品名・金額・説明文を更新しました(商品 {item_id}: {info['title']} / ¥{info['price']:,}"
+                              f"{' / 公開' if auto_publish else ''})")
                     pause(2)  # 連続操作でBASE側に負荷をかけない
 
                 errors += execute(s3, bucket, plan, state, replace)
@@ -240,7 +276,8 @@ def cmd_register(args) -> int:
     if args.dry_run:
         for i in todo:
             if i.get("registered_item_id"):
-                print(f"DRY   更新予定(説明文・カテゴリのみ): 商品ID {i['registered_item_id']}")
+                print(f"DRY   更新予定(商品名・金額・説明文・カテゴリ{'・公開設定' if args.publish else ''}。ファイルは変更しない): "
+                      f"商品ID {i['registered_item_id']}")
             print(f"DRY   登録予定: {i['title']} / ¥{i['price']:,} / 在庫 {i['stock']} / "
                   f"{'公開' if args.publish else '非公開'} / カテゴリ {i['category'] or 'なし'} / ファイル {i['upload_name']}")
             print(f"DRY   説明文に載せる項目({len(i['columns'])}列): {', '.join(i['columns'])}")
@@ -286,9 +323,11 @@ def cmd_register(args) -> int:
                         # 前回の実行で商品は作られたが、記録前に止まった場合など。新規登録せず、その商品を採用する
                         item_id = existing[0]
                         print(f"ADOPT 同名の商品が既にあるため新規登録せず、商品ID {item_id} を登録済みとして扱います")
-                        # 説明文・カテゴリを最新の内容に更新する(価格・公開設定・ファイルは変更しない)
-                        client.update_item(item_id, description=i["description"], category=i["category"])
-                        print(f"OK    説明文とカテゴリを更新しました(商品ID {item_id})")
+                        # 商品名・金額・説明文・カテゴリを最新の内容に更新する(--publish のときは公開にする。ファイルは変更しない)
+                        pub = True if args.publish else None
+                        client.update_item(item_id, description=i["description"], category=i["category"],
+                                           title=i["title"], price=i["price"], publish=pub)
+                        print(f"OK    商品名・金額・説明文・カテゴリを更新しました(商品ID {item_id}{'・公開' if pub else ''})")
                     else:
                         item_id = client.create_digital_item(
                             title=i["title"], description=i["description"], price=i["price"], stock=i["stock"],
@@ -298,7 +337,8 @@ def cmd_register(args) -> int:
                         print(f"OK    登録しました: {i['title']} → BASE 商品ID {item_id}({'公開' if args.publish else '非公開'})")
                     # 内容を確認してから記録する(違っていたら記録せずエラーにして、人が管理画面で確認する)
                     client.verify_item(item_id, title=i["title"], price=i["price"], upload_name=i["upload_name"],
-                                       description=i["description"], category=i["category"])
+                                       description=i["description"], category=i["category"],
+                                       public=True if args.publish else None)
                     state.mark_registered(i["slug"], item_id, s3_key=i["s3_key"], s3_etag=i["s3_etag"])
                     print(f"OK    登録内容を確認し、記録しました(商品ID {item_id})")
                     print(f"      自動差し替え(sync)に加える場合は config/mapping.csv に追記: {i['s3_key']},{item_id},{i['upload_name']}")
