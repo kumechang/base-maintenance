@@ -21,7 +21,7 @@ from pathlib import Path
 
 import boto3
 
-from .base_client import BaseClient, LoginError, browser_session, pause
+from .base_client import BaseClient, ExistingItemError, LoginError, browser_session, pause
 from .mapping import MappingError, load_mapping
 from .s3 import SessionStore, StateStore, parse_s3_uri
 from .sync import Plan, build_plan, execute
@@ -231,6 +231,14 @@ def cmd_register(args) -> int:
         for i in todo:
             print(f"DRY   登録予定: {i['title']} / ¥{i['price']:,} / 在庫 {i['stock']} / "
                   f"{'公開' if args.publish else '非公開'} / カテゴリ {i['category'] or 'なし'} / ファイル {i['upload_name']}")
+        # 読み取りのみ: BASE に同名の商品が既にあるか確認する(あれば実行時は新規登録せず、その商品を登録済みとして記録する)
+        try:
+            with base_session(s3) as client:
+                for i in todo:
+                    ids = client.find_items_by_title(i["title"])
+                    print(f"DRY   BASE 上の同名商品: {', '.join(ids) if ids else 'なし'}")
+        except LoginError as e:
+            print(f"WARN  BASE への接続を確認できませんでした: {e}")
         print("dry-run: BASE には何も登録しません")
         return 0
 
@@ -239,16 +247,28 @@ def cmd_register(args) -> int:
         with base_session(s3) as client:
             for i in todo:
                 try:
-                    item_id = client.create_digital_item(
-                        title=i["title"], description=i["description"], price=i["price"], stock=i["stock"],
-                        image_path=Path(i["image_path"]), file_path=Path(i["csv_path"]), upload_name=i["upload_name"],
-                        publish=args.publish, category=i["category"],
-                    )
-                    # 先に記録する(この後の確認で失敗しても、二重登録しないため)
+                    existing = client.find_items_by_title(i["title"])
+                    if len(existing) > 1:
+                        raise ExistingItemError(existing)
+                    if existing:
+                        # 前回の実行で商品は作られたが、記録前に止まった場合など。新規登録せず、その商品を採用する
+                        item_id = existing[0]
+                        print(f"ADOPT 同名の商品が既にあるため新規登録せず、商品ID {item_id} を登録済みとして扱います")
+                        # 説明文・カテゴリを最新の内容に更新する(価格・公開設定・ファイルは変更しない)
+                        client.update_item(item_id, description=i["description"], category=i["category"])
+                        print(f"OK    説明文とカテゴリを更新しました(商品ID {item_id})")
+                    else:
+                        item_id = client.create_digital_item(
+                            title=i["title"], description=i["description"], price=i["price"], stock=i["stock"],
+                            image_path=Path(i["image_path"]), file_path=Path(i["csv_path"]), upload_name=i["upload_name"],
+                            publish=args.publish, category=i["category"],
+                        )
+                        print(f"OK    登録しました: {i['title']} → BASE 商品ID {item_id}({'公開' if args.publish else '非公開'})")
+                    # 内容を確認してから記録する(違っていたら記録せずエラーにして、人が管理画面で確認する)
+                    client.verify_item(item_id, title=i["title"], price=i["price"], upload_name=i["upload_name"],
+                                       description=i["description"], category=i["category"])
                     state.mark_registered(i["slug"], item_id, s3_key=i["s3_key"], s3_etag=i["s3_etag"])
-                    print(f"OK    登録しました: {i['title']} → BASE 商品ID {item_id}({'公開' if args.publish else '非公開'})")
-                    client.verify_item(item_id, title=i["title"], price=i["price"], upload_name=i["upload_name"])
-                    print(f"OK    登録内容を確認しました(商品ID {item_id})")
+                    print(f"OK    登録内容を確認し、記録しました(商品ID {item_id})")
                     print(f"      自動差し替え(sync)に加える場合は config/mapping.csv に追記: {i['s3_key']},{item_id},{i['upload_name']}")
                 except Exception as e:
                     errors.append(f"{i['slug']}: {e}")

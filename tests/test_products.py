@@ -88,4 +88,7 @@ def test_description_and_product_json_include_acquired_date(tmp_path):
     spec.write_text("s3_key,source,name,format,slug\ncsv/au.csv,au,法人名簿全件データ,CSV,au\n", encoding="utf-8")
     [info] = prepare_all(s3, "b", str(spec), tmp_path / "out")
     assert info["acquired_on"] == "2026-12-01"
-    assert "■データ取得日\n2026年12月1日" in info["description"]
+    first_two = info["description"].split("\n")[:2]
+    assert first_two[0].endswith("CSVファイルです。")
+    assert first_two[1] == "（データ取得日 2026.12.01）"  # 概要の直後の行
+    assert "■データ取得日" not in info["description"]

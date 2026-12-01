@@ -11,4 +11,4 @@
 # S3 のキーは S3_PREFIX(既定 shops/)を含めた完全なキーで書きます。
 # `<prefix>/<モール>/<モール>_latest.csv` が常に最新、`<モール>_YYYYMMDD.csv` が履歴です。
 s3_key,source,name,format,slug,upload_name,stock,category
-shops/aupay/aupay_latest.csv,au PAY マーケット,法人名簿全件データ,CSV,au,,,
+shops/aupay/aupay_latest.csv,au PAY マーケット,法人名簿全件データ,CSV,au,,,au PAY マーケット
