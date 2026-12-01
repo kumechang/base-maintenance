@@ -48,8 +48,14 @@ def find_latest(s3, bucket: str, row: MappingRow) -> S3Object | None:
 
 
 def download(s3, bucket: str, obj: S3Object, dest_path: str) -> None:
-    """ETag を指定してダウンロードする(listing 後に上書きされていたら失敗させる)。"""
-    s3.download_file(bucket, obj.key, dest_path, ExtraArgs={"IfMatch": f'"{obj.etag}"'})
+    """ETag を指定してダウンロードする(一覧取得後に上書きされていたら失敗させ、次回実行で最新を取り直す)。
+
+    boto3 の download_file は IfMatch を受け付けないため、get_object で取得する。
+    """
+    resp = s3.get_object(Bucket=bucket, Key=obj.key, IfMatch=f'"{obj.etag}"')
+    with open(dest_path, "wb") as f:
+        for chunk in iter(lambda: resp["Body"].read(1024 * 1024), b""):
+            f.write(chunk)
 
 
 class StateStore:

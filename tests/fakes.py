@@ -36,17 +36,16 @@ class FakeS3:
                 ]}
         return P()
 
-    def download_file(self, Bucket, Key, Filename, ExtraArgs=None):
-        d, e, _ = self.objs[Key]
-        if ExtraArgs and ExtraArgs.get("IfMatch") != f'"{e}"':
-            raise _ClientError("PreconditionFailed")
-        open(Filename, "wb").write(d)
+    # 注: 実物の boto3 には download_file(IfMatch=...) は使えない。使われたらテストで気付けるよう、あえて定義しない。
 
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, IfMatch=None):
         if Key not in self.objs:
             raise self.exceptions.NoSuchKey("NoSuchKey")
         import io
-        return {"Body": io.BytesIO(self.objs[Key][0])}
+        data, etag, _ = self.objs[Key]
+        if IfMatch is not None and IfMatch != f'"{etag}"':
+            raise _ClientError("PreconditionFailed")
+        return {"Body": io.BytesIO(data)}
 
     def put_object(self, Bucket, Key, Body, ContentType=None, **kw):
         self.put(Key, Body)

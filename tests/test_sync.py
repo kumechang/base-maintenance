@@ -65,3 +65,14 @@ def test_missing_source_flagged_only_if_never_synced():
     assert plan.never_synced_missing == rows
     state.items["1"] = {"s3_key": "csv/a.csv", "etag": "x"}
     assert build_plan(s3, "b", rows, state).never_synced_missing == []
+
+
+def test_download_fails_if_object_changed_since_listing(tmp_path):
+    import pytest
+    from base_sync.s3 import download, find_latest
+    s3, state, rows = make("csv/a.csv,1,\n")
+    s3.put("csv/a.csv", b"old\n")
+    obj = find_latest(s3, "b", rows[0])
+    s3.put("csv/a.csv", b"new\n")  # 一覧取得後に上書きされた
+    with pytest.raises(Exception, match="PreconditionFailed|Precondition"):
+        download(s3, "b", obj, str(tmp_path / "x.csv"))
