@@ -70,3 +70,22 @@ def test_header_only_never_reads_rows(tmp_path):
     f = tmp_path / "h.csv"
     f.write_bytes("会社名,住所,電話番号\n山田商店,東京,03\n".encode("cp932"))
     assert read_header(f) == ["会社名", "住所", "電話番号"]
+
+
+def test_acquired_date_uses_jst():
+    from datetime import datetime, timezone
+    from base_sync.products import acquired_date, jp_date
+    # UTC 2026-11-30 20:00 = JST 2026-12-01 05:00
+    d = acquired_date(datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc))
+    assert d.isoformat() == "2026-12-01" and jp_date(d) == "2026年12月1日"
+
+
+def test_description_and_product_json_include_acquired_date(tmp_path):
+    from datetime import datetime, timezone
+    s3 = FakeS3()
+    s3.put("csv/au.csv", b"id\n1\n" * 3000, when=datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc))
+    spec = tmp_path / "p.csv"
+    spec.write_text("s3_key,source,name,format,slug\ncsv/au.csv,au,法人名簿全件データ,CSV,au\n", encoding="utf-8")
+    [info] = prepare_all(s3, "b", str(spec), tmp_path / "out")
+    assert info["acquired_on"] == "2026-12-01"
+    assert "■データ取得日\n2026年12月1日" in info["description"]

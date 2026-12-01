@@ -67,3 +67,9 @@ def test_long_source_fits_within_frame(tmp_path):
         assert page.evaluate("document.getElementById('src').scrollWidth") <= 1112
         short = page.evaluate("parseFloat(getComputedStyle(document.getElementById('src')).fontSize)")
         assert short < 300  # 縮小されている
+
+
+def test_modern_shows_acquired_date_only_when_given():
+    base = dict(filename="a.png", category="", name="x", areas="", count="1件", price=100, kind="CSV", template="modern", source="au")
+    assert "データ取得日" in render_html(ImageSpec(**base, acquired="2026.12.01")) and "2026.12.01" in render_html(ImageSpec(**base, acquired="2026.12.01"))
+    assert 'class="acq"' not in render_html(ImageSpec(**base))
