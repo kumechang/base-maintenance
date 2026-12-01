@@ -42,6 +42,18 @@ _FIND_FILE_INPUT_JS = """
 """
 
 
+# 入力欄の一覧(種類・name・id・ラベル)。値は取得しない。
+_CONTROLS_JS = """
+() => [...document.querySelectorAll('input,textarea,select')].filter(e => e.type !== 'hidden').map(e => {
+  const byFor = e.id && document.querySelector('label[for="' + e.id + '"]');
+  const box = e.closest('label') || e.closest('div,section,li,tr,dl');
+  const lab = ((byFor && byFor.innerText) || (box && box.innerText) || '').trim().replace(/\\s+/g, ' ').slice(0, 50);
+  return { tag: e.tagName.toLowerCase(), type: e.type || '', name: e.name || '', id: e.id || '',
+           placeholder: e.placeholder || '', accept: e.accept || '', label: lab };
+})
+"""
+
+
 class BaseError(RuntimeError):
     pass
 
@@ -178,18 +190,29 @@ class BaseClient:
         p.wait_for_load_state("networkidle")
         print("URL:", p.url, "/ title:", p.title())
         self.dump(f"inspect-{item_id or path.strip(chr(47)).replace(chr(47), chr(95))}")
+        print("--- 見出し ---")
+        for h in p.locator("h1, h2, h3, h4").all():
+            try:
+                t = (h.inner_text() or "").strip().replace("\n", " ")[:60]
+            except Exception:
+                continue
+            if t:
+                print(" ", t)
+        print("--- 入力欄(値は出力しない) ---")
+        for c in p.evaluate(_CONTROLS_JS):
+            print(" ", c)
         print("--- input[type=file] ---")
         for c in p.evaluate(_FIND_FILE_INPUT_JS):
-            print(c)
-        print("--- buttons / links with 保存・削除・ファイル・デジタル ---")
-        pat = re.compile(r"保存|更新|登録|削除|ファイル|デジタル|アップロード")
+            print(" ", c)
+        print("--- ボタン/リンク(保存・削除・ファイル・デジタル・アップロード等) ---")
+        pat = re.compile(r"保存|更新|登録|削除|ファイル|デジタル|アップロード|画像|追加|公開|非公開")
         for el in p.locator("button, a, label").all():
             try:
                 t = (el.inner_text() or "").strip().replace("\n", " ")[:60]
             except Exception:
                 continue
             if t and pat.search(t):
-                print(f"{el.evaluate('e => e.tagName')}: {t!r} visible={el.is_visible()}")
+                print(f"  {el.evaluate('e => e.tagName')}: {t!r} visible={el.is_visible()}")
 
 
 @contextmanager
