@@ -110,7 +110,6 @@ def render_modern_html(s: ImageSpec) -> str:
     """ダーク基調のデザイン版。データ取得元 / 形式 / 件数 / 金額を見せる。"""
     e = html.escape
     pre, num, unit = split_count(s.count)
-    src_size = _fit(s.source, 300, 3, 120)
     name_size = _fit(s.name, 58, 14, 36)
     fmt = (s.kind if s.kind != "CSVデータ" else "CSV")
     return f"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
@@ -132,7 +131,8 @@ body{{position:relative;overflow:hidden;color:#fff;
 .eyebrow i{{display:block;width:72px;height:3px;background:{ORANGE}}}
 .tag{{position:absolute;right:96px;top:84px;padding:12px 26px;border:2px solid rgba(255,255,255,.3);border-radius:999px;
   font:600 24px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.2em;color:rgba(255,255,255,.85)}}
-.source{{position:absolute;left:84px;top:118px;font-size:{src_size}px;font-weight:800;letter-spacing:-.04em;line-height:1.1;
+.srcwrap{{position:absolute;left:84px;top:118px;width:1112px;height:340px;display:flex;align-items:flex-end}}
+.source{{display:inline-block;white-space:nowrap;font-size:300px;font-weight:800;letter-spacing:-.04em;line-height:1.1;
   font-family:"Liberation Sans","Noto Sans CJK JP",Arial,sans-serif;
   background:linear-gradient(180deg,#fff 30%,#c9d6ff);-webkit-background-clip:text;color:transparent}}
 .name{{position:absolute;left:98px;top:470px;font-size:{name_size}px;font-weight:700;letter-spacing:.04em;color:rgba(255,255,255,.92)}}
@@ -160,7 +160,7 @@ body{{position:relative;overflow:hidden;color:#fff;
 <div class="grid"></div><div class="edge"></div>
 <div class="eyebrow"><i></i>DATA SOURCE</div>
 <div class="tag">DIGITAL DATA</div>
-<div class="source">{e(s.source)}</div>
+<div class="srcwrap"><div class="source" id="src">{e(s.source)}</div></div>
 <div class="name">{e(s.name)}</div>
 <div class="rule"></div>
 <div class="card fmt">{FILE_ICON}<div class="txt"><div class="lab">購入データ形式</div><div class="fmtv">{e(fmt)}</div></div></div>
@@ -168,6 +168,15 @@ body{{position:relative;overflow:hidden;color:#fff;
   <div class="cntv">{f'<span class="p">{e(pre)}</span>' if pre else ''}<span class="n">{e(num)}</span><span class="u">{e(unit)}</span></div></div>
 <div class="price"><div class="lab">販売価格</div>
   <div class="pv"><span class="y">¥</span><span class="n">{s.price:,}</span></div></div>
+<script>
+// データ取得元の名前が長くても枠(1112px)に収まるよう、文字サイズを自動で縮める
+document.fonts.ready.then(() => {{
+  const el = document.getElementById('src'), max = 1112;
+  let size = 300;
+  for (let i = 0; i < 6 && el.scrollWidth > max; i++) {{ size = Math.floor(size * max / el.scrollWidth) - 1; el.style.fontSize = size + 'px'; }}
+  window.__ready = true;
+}});
+</script>
 </body></html>"""
 
 
@@ -218,6 +227,8 @@ def render_all(specs: list[ImageSpec], out_dir: Path) -> list[Path]:
         for s in specs:
             page.set_content(render_html(s), wait_until="load")
             page.evaluate("document.fonts.ready")
+            if s.template == "modern":
+                page.wait_for_function("window.__ready === true")
             dest = out_dir / s.filename
             page.screenshot(path=str(dest), clip={"x": 0, "y": 0, "width": SIZE, "height": SIZE})
             written.append(dest)
