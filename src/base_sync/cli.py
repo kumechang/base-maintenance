@@ -5,6 +5,7 @@
   python -m base_sync keepalive             # セッションを使って管理画面を開き、セッションを更新する
   python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
   python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
+  python -m base_sync prepare [--spec config/products.csv] [--out products]  # S3のCSVから件数・金額・商品画像を作る
   python -m base_sync images [--spec config/images.csv] [--out images]  # 商品画像(PNG)を生成
 """
 from __future__ import annotations
@@ -154,8 +155,10 @@ def cmd_keepalive(_args) -> int:
 
 
 def cmd_inspect(args) -> int:
+    if not (args.item or args.path):
+        sys.exit("--item か --path のどちらかを指定してください")
     with base_session(boto3.client("s3")) as client:
-        client.inspect_item(args.item)
+        client.inspect_item(args.item or '', args.path or '')
     print(f"スクリーンショット/HTML を {env('DEBUG_DIR', 'debug')}/ に保存しました")
     return 0
 
@@ -176,6 +179,18 @@ def cmd_login_local(args) -> int:
         print(f"s3://{store.bucket}/{store.key} にアップロードしました")
     else:
         print("S3 の .base-sync/session.json に置いてください(--upload を付けると自動で行います)")
+    return 0
+
+
+def cmd_prepare(args) -> int:
+    from .products import ProductError, prepare_all
+
+    bucket = env("S3_BUCKET", required=True)
+    try:
+        prepare_all(boto3.client("s3"), bucket, args.spec, Path(args.out))
+    except (ProductError, MappingError) as e:
+        print(f"エラー: {e}")
+        return 2
     return 0
 
 
@@ -200,12 +215,17 @@ def main(argv: list[str] | None = None) -> int:
     r.set_defaults(func=cmd_run)
     sub.add_parser("keepalive").set_defaults(func=cmd_keepalive)
     i = sub.add_parser("inspect")
-    i.add_argument("--item", required=True, help="BASE の商品ID")
+    i.add_argument("--item", help="BASE の商品ID(商品編集ページを調べる)")
+    i.add_argument("--path", help="管理画面のパス(例: /items/add。新規商品登録ページを調べる)")
     i.set_defaults(func=cmd_inspect)
     l = sub.add_parser("login-local")
     l.add_argument("--out", default="storage_state.json")
     l.add_argument("--upload", action="store_true", help="S3 にもアップロードする(S3_BUCKET と AWS 認証情報が必要)")
     l.set_defaults(func=cmd_login_local)
+    pr = sub.add_parser("prepare", help="S3 の CSV から件数・金額・商品画像・商品情報を作る")
+    pr.add_argument("--spec", default="config/products.csv")
+    pr.add_argument("--out", default="products")
+    pr.set_defaults(func=cmd_prepare)
     im = sub.add_parser("images", help="商品画像(1280x1280 PNG)を生成")
     im.add_argument("--spec", default="config/images.csv")
     im.add_argument("--out", default="images")

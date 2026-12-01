@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import html
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -14,6 +15,9 @@ SIZE = 1280
 ORANGE = "#ff781c"
 RED = "#f00000"
 PER_LINE = 3  # 都道府県を1行に並べる数
+
+
+TEMPLATES = {"simple", "modern"}
 
 
 class ImageSpecError(ValueError):
@@ -29,6 +33,8 @@ class ImageSpec:
     count: str  # 例: 約3,000件
     price: int  # 例: 2000
     kind: str = "CSVデータ"
+    template: str = "simple"  # simple=サンプル再現版 / modern=ダーク基調のデザイン版
+    source: str = ""  # modern 用: データ取得元(例: au)
 
 
 def load_specs(path: str) -> list[ImageSpec]:
@@ -41,11 +47,15 @@ def load_specs(path: str) -> list[ImageSpec]:
             fn = rec["filename"]
             price = int(rec["price"].replace(",", "").replace("¥", ""))
             spec = ImageSpec(fn, rec["category"], rec["name"], rec.get("areas", ""), rec.get("count", ""), price,
-                             rec.get("kind") or "CSVデータ")
+                             rec.get("kind") or "CSVデータ", rec.get("template") or "simple", rec.get("source", ""))
         except (KeyError, ValueError) as e:
             raise ImageSpecError(f"{path} {n} 行目が不正です({e!r})。必須列: filename, category, name, price") from None
         if not spec.filename.lower().endswith(".png") or PurePosixPath(spec.filename).name != spec.filename:
             raise ImageSpecError(f"{path} {n} 行目: filename は「xxx.png」の形式で指定してください: {fn!r}")
+        if spec.template not in TEMPLATES:
+            raise ImageSpecError(f"{path} {n} 行目: template は {sorted(TEMPLATES)} のいずれか: {spec.template!r}")
+        if spec.template == "modern" and not spec.source:
+            raise ImageSpecError(f"{path} {n} 行目: template=modern には source(データ取得元)が必要です")
         specs.append(spec)
     return specs
 
@@ -81,7 +91,89 @@ CSV_ICON = f"""
 """
 
 
+def split_count(count: str) -> tuple[str, str, str]:
+    """「約3,000件」→ ("約", "3,000", "件")。数字が無ければ全体を本文として返す。"""
+    m = re.search(r"[\d,]+", count)
+    if not m:
+        return "", count, ""
+    return count[: m.start()].strip(), m.group(), (count[m.end():].strip() or "件")
+
+
+FILE_ICON = f"""<svg viewBox="0 0 64 80" width="64" height="80" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="{ORANGE}"/></linearGradient></defs>
+<path d="M6 4h36l16 16v54a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="none" stroke="url(#g)" stroke-width="4" stroke-linejoin="round"/>
+<path d="M42 4v16h16" fill="none" stroke="url(#g)" stroke-width="4" stroke-linejoin="round"/>
+<path d="M16 38h32M16 50h32M16 62h32M28 32v34" stroke="url(#g)" stroke-width="3" opacity=".9"/></svg>"""
+
+
+def render_modern_html(s: ImageSpec) -> str:
+    """ダーク基調のデザイン版。データ取得元 / 形式 / 件数 / 金額を見せる。"""
+    e = html.escape
+    pre, num, unit = split_count(s.count)
+    src_size = _fit(s.source, 300, 3, 120)
+    name_size = _fit(s.name, 58, 14, 36)
+    fmt = (s.kind if s.kind != "CSVデータ" else "CSV")
+    return f"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{SIZE}px;height:{SIZE}px}}
+body{{position:relative;overflow:hidden;color:#fff;
+  background:
+    radial-gradient(circle at 88% 8%, rgba(255,120,28,.50), transparent 42%),
+    radial-gradient(circle at 6% 98%, rgba(64,120,255,.34), transparent 46%),
+    linear-gradient(145deg,#070c1e 0%,#0e1a3b 55%,#170f2e 100%);
+  font-family:"Noto Sans CJK JP","Noto Sans JP","Hiragino Sans","Yu Gothic","IPAGothic",sans-serif}}
+.grid{{position:absolute;inset:0;
+  background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
+  background-size:64px 64px;
+  -webkit-mask-image:linear-gradient(180deg,rgba(0,0,0,.9),rgba(0,0,0,.15) 70%,transparent)}}
+.edge{{position:absolute;inset:26px;border:2px solid rgba(255,255,255,.12);border-radius:36px}}
+.eyebrow{{position:absolute;left:96px;top:92px;display:flex;align-items:center;gap:18px;
+  font:700 26px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.32em;color:{ORANGE}}}
+.eyebrow i{{display:block;width:72px;height:3px;background:{ORANGE}}}
+.tag{{position:absolute;right:96px;top:84px;padding:12px 26px;border:2px solid rgba(255,255,255,.3);border-radius:999px;
+  font:600 24px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.2em;color:rgba(255,255,255,.85)}}
+.source{{position:absolute;left:84px;top:118px;font-size:{src_size}px;font-weight:800;letter-spacing:-.04em;line-height:1.1;
+  font-family:"Liberation Sans","Noto Sans CJK JP",Arial,sans-serif;
+  background:linear-gradient(180deg,#fff 30%,#c9d6ff);-webkit-background-clip:text;color:transparent}}
+.name{{position:absolute;left:98px;top:470px;font-size:{name_size}px;font-weight:700;letter-spacing:.04em;color:rgba(255,255,255,.92)}}
+.rule{{position:absolute;left:98px;right:98px;top:572px;height:2px;background:linear-gradient(90deg,{ORANGE},rgba(255,120,28,0))}}
+.card{{position:absolute;top:620px;height:230px;border-radius:30px;padding:34px 40px;
+  background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.04));border:2px solid rgba(255,255,255,.16)}}
+.card.fmt{{left:98px;width:410px;display:flex;align-items:center;gap:30px}}
+.card.cnt{{left:548px;right:98px}}
+.lab{{font-size:27px;font-weight:500;letter-spacing:.12em;color:rgba(255,255,255,.62);white-space:nowrap}}
+.fmtv{{font:800 84px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.02em}}
+.fmt .txt{{display:flex;flex-direction:column;gap:16px}}
+.cntv{{margin-top:18px;display:flex;align-items:baseline;gap:12px;white-space:nowrap}}
+.cntv .n{{font:800 112px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:-.01em}}
+.cntv .u{{font-size:46px;font-weight:700;color:rgba(255,255,255,.85)}}
+.cntv .p{{font-size:46px;font-weight:700;color:rgba(255,255,255,.85)}}
+.price{{position:absolute;left:98px;right:98px;top:896px}}
+.price .lab{{display:flex;align-items:center;gap:16px}}
+.price .lab:after{{content:"";flex:1;height:2px;background:rgba(255,255,255,.14)}}
+.pv{{margin-top:6px;display:flex;align-items:baseline;gap:14px;white-space:nowrap;
+  background:linear-gradient(90deg,#ffd36b,{ORANGE} 55%,#ff4d2d);-webkit-background-clip:text;color:transparent;
+  font-family:"Liberation Sans",Arial,sans-serif;font-weight:800;line-height:1.05}}
+.pv .y{{font-size:120px}}
+.pv .n{{font-size:236px;letter-spacing:-.03em}}
+</style><body>
+<div class="grid"></div><div class="edge"></div>
+<div class="eyebrow"><i></i>DATA SOURCE</div>
+<div class="tag">DIGITAL DATA</div>
+<div class="source">{e(s.source)}</div>
+<div class="name">{e(s.name)}</div>
+<div class="rule"></div>
+<div class="card fmt">{FILE_ICON}<div class="txt"><div class="lab">購入データ形式</div><div class="fmtv">{e(fmt)}</div></div></div>
+<div class="card cnt"><div class="lab">データ件数</div>
+  <div class="cntv">{f'<span class="p">{e(pre)}</span>' if pre else ''}<span class="n">{e(num)}</span><span class="u">{e(unit)}</span></div></div>
+<div class="price"><div class="lab">販売価格</div>
+  <div class="pv"><span class="y">¥</span><span class="n">{s.price:,}</span></div></div>
+</body></html>"""
+
+
 def render_html(s: ImageSpec) -> str:
+    if s.template == "modern":
+        return render_modern_html(s)
     e = html.escape
     lines = area_lines(s.areas)
     area_html = "<br>".join(e(ln) for ln in lines)

@@ -152,6 +152,17 @@ chugoku.png,地域別,中国地方,"岡山県、広島県、鳥取県、島根�
   ```
 - 画像を BASE の商品に自動で登録する機能はまだありません(生成のみ)。
 
+## 新規商品の準備(件数・金額・商品画像)
+S3 の CSV から、商品登録に必要な情報を一括で作ります。
+
+1. `config/products.csv` に1行書く(`s3_key`, `source`=データ取得元(例: au), `name`=商品名の後半(例: データリスト))
+2. 実行: `PYTHONPATH=src S3_BUCKET=<bucket> python -m base_sync prepare`(AWS 認証情報が必要)
+3. `products/<slug>/` に `image.png`(商品画像)と `product.json`(商品名・説明文・件数・金額)ができます。
+
+- **件数**: CSV のデータ行数(ヘッダー行・空行を除く。UTF-8 / Shift_JIS 自動判別)
+- **金額**: 件数 × 0.7 円を 100 円単位で切り捨て(例: 123,456件 → 86,400円)。143件未満は 0 円になるためエラー
+- **商品画像**: データ取得元 / データ形式 / 件数 / 金額を載せたダーク基調のデザイン(`images.csv` で `template=modern` を指定しても作れます)
+
 ## 構成
 ```
 src/base_sync/
@@ -160,9 +171,11 @@ src/base_sync/
   sync.py         差し替え計画の作成と実行
   base_client.py  BASE 管理画面の操作(Playwright)
   cli.py          plan / run / keepalive / inspect / login-local / images
-  images.py       商品画像の生成
+  images.py       商品画像の生成(simple / modern)
+  products.py     新規商品の準備(件数・金額・画像・商品情報)
 config/mapping.csv   対応表
 config/images.csv    商品画像の定義
+config/products.csv  新規商品の定義(prepare 用)
 .github/workflows/sync.yml
 tests/
 ```

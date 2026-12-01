@@ -1,0 +1,11 @@
+# 新規に BASE へ登録する商品。`python -m base_sync prepare` が S3 の CSV から件数・金額・画像を作ります。
+# s3_key : S3 のキー(* ? 可。複数ヒットなら最新)
+# source : データ取得元(例: au)
+# name   : 商品名の後半(例: データリスト)
+# format : 省略すると CSV
+# slug   : (任意) 出力フォルダ名
+#
+# 例: au,au/au-list.csv のように置いてある場合
+# s3_key,source,name,format,slug
+# csv/au.csv,au,データリスト,CSV,au
+s3_key,source,name,format,slug

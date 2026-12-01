@@ -34,3 +34,23 @@ def test_render_png_is_1280_square(tmp_path):
     from base_sync.images import render_all
     [p] = render_all([ImageSpec("a.png", "地域別", "中国地方", "岡山県、広島県", "約3,000件", 2000)], tmp_path)
     assert Image.open(p).size == (1280, 1280)
+
+
+def test_modern_template_requires_source(tmp_path):
+    f = tmp_path / "i.csv"
+    f.write_text("filename,category,name,areas,count,price,kind,template,source\na.png,,x,,,100,,modern,\n", encoding="utf-8")
+    with pytest.raises(ImageSpecError):
+        load_specs(str(f))
+
+
+def test_split_count():
+    from base_sync.images import split_count
+    assert split_count("約3,000件") == ("約", "3,000", "件")
+    assert split_count("123,456") == ("", "123,456", "件")
+
+
+def test_render_modern_png(tmp_path):
+    from PIL import Image
+    from base_sync.images import render_all
+    [p] = render_all([ImageSpec("m.png", "", "データリスト", "", "123,456件", 86400, "CSVデータ", "modern", "au")], tmp_path)
+    assert Image.open(p).size == (1280, 1280)

@@ -170,12 +170,14 @@ class BaseClient:
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした")
 
     # ---- 画面調査用 ----
-    def inspect_item(self, item_id: str) -> None:
+    def inspect_item(self, item_id: str = "", path: str = "") -> None:
+        """商品編集ページ(item_id)または任意の管理画面パス(例 /items/add)の構造を出力する。"""
         p = self.page
-        p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
+        url = ADMIN_ORIGIN + path if path else self.edit_url.format(item_id=item_id)
+        p.goto(url, wait_until="domcontentloaded")
         p.wait_for_load_state("networkidle")
         print("URL:", p.url, "/ title:", p.title())
-        self.dump(f"inspect-item-{item_id}")
+        self.dump(f"inspect-{item_id or path.strip(chr(47)).replace(chr(47), chr(95))}")
         print("--- input[type=file] ---")
         for c in p.evaluate(_FIND_FILE_INPUT_JS):
             print(c)
