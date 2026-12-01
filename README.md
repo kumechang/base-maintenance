@@ -1,1 +1,192 @@
 # base-maintenance
+
+S3 に届く最新の CSV を、BASE のショップで販売中の「デジタルコンテンツ」のファイルへ自動で差し替えます。
+GitHub Actions で定期実行するので、サーバー常駐は不要です。
+
+```
+S3 (新しい CSV) ──▶ GitHub Actions (毎時) ──▶ BASE 管理画面 (ブラウザ自動操作でファイル差し替え)
+                       │  config/mapping.csv で「どの CSV → どの商品」を判定
+                       ├─ 反映済みの目印(ETag)を S3 の state.json に保存 → 変更があった分だけ処理
+                       └─ BASE のログイン済みセッションを S3 の session.json に保存して使い回す
+                          (メール認証は手元で1回だけ人が行う)
+```
+
+> **BASE 公式 API では、デジタルコンテンツのファイルを差し替えられません。**
+> そのため管理画面を Playwright(ヘッドレス Chromium)で操作します。BASE 側の画面が変わると調整が必要になることがあります。
+
+## 重要: 本番の BASE 画面での初回確認が必須
+
+- ログイン画面(`#mail` / `#pass` / 「ログイン」ボタン)は実画面で確認済みです。
+- **ログイン後の商品編集画面(デジタルコンテンツ欄)は、ショップのログインが必要なため未確認です。** 開発中は画面を模したモックで流れだけをテストしています。
+- 初回は必ず下記「初回セットアップ」の手順 5(`dry-run` → `inspect` → 1商品で実行)で確認してください。
+- **BASE のログインにはメール認証が必要**なため、Actions がパスワードでログインすることはできません。人が手元で認証したセッションを保存して使い回します(下記)。セッションがどれくらいの期間有効かは、実際に運用してみないと分かりません。
+
+## 初回セットアップ
+
+### 1. リポジトリの公開設定
+- **public のまま使う場合**: Actions の無料枠は無制限です。ただしログと artifact は誰でも見られます。そのため、管理画面のスクリーンショット(`debug`)は **public では保存しないようにしてあります**(`inspect` の結果もログの文字出力だけになります)。画面の調整が必要になったら、一時的に private にしてください。ログには CSV の中身(氏名・電話・メール)は出しません。出すのは件数・金額・商品IDだけです。変数(`vars.`)の値はマスクされずログに出ます。ロール ARN のアカウントIDが気になるなら `AWS_ROLE_ARN` を Secret にして、ワークフローの `vars.AWS_ROLE_ARN` を `secrets.AWS_ROLE_ARN` に変えてください。
+- **private にする場合**: 無料枠は月 2,000 分です。何も差し替えない回は約 30 秒〜1 分で終わるので、毎時実行で月 600〜700 分が目安です。足りなければ `cron` を間引いてください(例: `"17 */3 * * *"`)。
+
+### 2. AWS: GitHub から S3 を読める IAM ロールを作る(アクセスキー不要の OIDC)
+1. IAM → ID プロバイダ → `token.actions.githubusercontent.com`(Audience: `sts.amazonaws.com`)を追加(未作成の場合)
+2. IAM ロールを作成し、信頼ポリシーを次のようにする(`<ACCOUNT_ID>` を置き換え)。**`sub` はオーナーIDとリポジトリIDつきの書式です**(普通の `repo:owner/repo:…` では一致せず、`Not authorized to perform sts:AssumeRoleWithWebIdentity` になります)。このリポジトリの値は下記のとおり。`main` ブランチで動かすので `refs/heads/main` が必須で、開発ブランチで試すときだけ2行目も足します。
+   ```
+   repo:kumechang@9942779/base-maintenance@1464965064:ref:refs/heads/main
+   repo:kumechang@9942779/base-maintenance@1464965064:ref:refs/heads/claude/intelligent-volta-ry45w9   (試験用)
+   ```
+   すでに別のリポジトリ用のロールがある場合は、その信頼ポリシーの `sub` の配列に上の値を足せば再利用できます(ただし、そのロールの権限が広い場合は、このツール専用のロールを分けるほうが安全です)。
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": {"Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"},
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {
+         "StringEquals": {
+           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+           "token.actions.githubusercontent.com:sub": [
+             "repo:kumechang@9942779/base-maintenance@1464965064:ref:refs/heads/main"
+           ]
+         }
+       }
+     }]
+   }
+   ```
+3. 権限ポリシー(CSV の読み取りと、状態ファイルの読み書きだけ):
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": "arn:aws:s3:::<BUCKET>/*"},
+       {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::<BUCKET>"},
+       {"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": "arn:aws:s3:::<BUCKET>/.base-sync/*"}
+     ]
+   }
+   ```
+   CSV 側には書き込み権限を与えません。状態ファイル(`.base-sync/state.json`)を別バケットに置きたい場合は、変数 `STATE_S3_URI` に `s3://別バケット/パス` を指定してください。
+
+> `shops/<モール>/<モール>_latest.csv`(最新)と `…_YYYYMMDD.csv`(履歴)の構成は、CSV をアップロードしている側のワークフロー(shoplist-crawler)に合わせています。バケットは「パブリックアクセスをすべてブロック」にしてください(CSV に個人情報が含まれるため)。
+
+### 3. GitHub に設定を登録する
+Settings → Secrets and variables → Actions → Variables
+
+| 名前 | 内容 |
+|---|---|
+| `AWS_ROLE_ARN` | 手順 2 のロール ARN |
+| `AWS_REGION` | 省略時 `ap-northeast-1` |
+| `S3_BUCKET` | CSV が届くバケット名 |
+
+BASE のパスワードは GitHub には登録しません(メール認証が必要でパスワードだけでは入れないため)。
+
+### 3.5 BASE にログインしてセッションを保存する(手元PCで1回)
+メール認証を人が行い、ログイン済みのセッションを S3 に保存します。手元に Python と AWS の認証情報(上記バケットの `.base-sync/` に書き込める権限)が必要です。
+```bash
+pip install -r requirements.txt && python -m playwright install chromium
+export PYTHONPATH=src S3_BUCKET=<bucket>
+python -m base_sync login-local --upload
+```
+ブラウザが開くので、メール/パスワードを入力し、届いたメールの認証(コードまたはリンク)を完了して管理画面が表示されたら、ターミナルで Enter を押します。セッションは `s3://<bucket>/.base-sync/session.json` に暗号化(SSE-S3)して保存されます。
+- AWS の認証情報を手元に置きたくない場合は、`--upload` なしで実行して作られる `storage_state.json` を、AWS コンソールから同じ場所へアップロードしてください。
+- このセッションは **BASE 管理画面にログインできる権限そのもの**です。バケットは非公開にし、`.base-sync/` へのアクセスは上記ロールと自分だけに絞ってください。リポジトリにはコミットしないでください(`.gitignore` 済み)。
+- 実行のたびに、更新されたセッションを S3 に書き戻して有効期限を延ばします。差し替えがない日も、毎日1回 `keepalive`(管理画面を開くだけ)が走ります。
+
+### 4. 対応表 `config/mapping.csv` を書く
+```csv
+s3_key,base_item_id,upload_name
+csv/products-*.csv,123456789,products.csv
+csv/sales-latest.csv,123456790,
+```
+- `s3_key`: S3 キー。`*` `?` が使えます。複数ヒットした場合は **LastModified が最新の 1 件**を採用(日付入りファイル名にも対応)。
+- `base_item_id`: BASE 管理画面で商品を開いた URL(`.../items/edit/<数字>`)の数字。
+- `upload_name`: BASE に載せるファイル名。省略すると S3 キーのファイル名。`*` を含むキーでは必須です。
+- 1 つの商品に複数の行は書けません(重複はエラー)。
+
+### 5. 動作確認(必ずこの順で)
+Actions タブ → 「S3 → BASE 差し替え」→ Run workflow
+1. `mode = dry-run`: S3 と対応表の突き合わせだけ(BASE は触りません)。差し替え対象が想定どおり表示されるか確認。
+2. `mode = keepalive`: 保存したセッションで管理画面に入れるか確認。
+3. `mode = inspect`、`item = <商品ID>`: 保存したセッションで商品編集画面を開き、`debug` artifact にスクリーンショットと HTML を保存、ファイル入力欄とボタンの一覧をログに出します。デジタルコンテンツ欄が見つかることを確認。
+4. 対応表を **1 商品だけ**にして `mode = sync` で実行 → BASE 管理画面で差し替わったか目視確認。問題なければ全商品を対応表に。以後は毎時の自動実行です。
+
+## 画面の作りが想定と違うとき(Variables で調整)
+コードを直さずに、次の Variables で合わせられます。`inspect` の出力を見て設定してください。
+
+| 名前 | 用途 |
+|---|---|
+| `BASE_FILE_INPUT_SELECTOR` | デジタルコンテンツのファイル入力欄の CSS セレクタ(未設定時は「デジタルコンテンツ」等の文言が近くにある、画像用でない `input[type=file]` を自動判定。1 件に決まらないとエラー) |
+| `BASE_DELETE_FILE_SELECTOR` | 既存ファイルの「削除」ボタン(アップロードで置き換わらず、先に削除が必要な場合) |
+| `BASE_SAVE_SELECTOR` | 保存ボタン(未設定時は「保存/更新/登録」のボタンを探す) |
+| `BASE_ITEM_EDIT_URL` | 商品編集ページの URL。既定 `https://admin.thebase.com/items/edit/{item_id}` |
+
+保存後は商品編集ページを再読み込みし、アップロードしたファイル名が表示されていることまで確認して成功扱いにします(確認できなければ失敗)。
+
+## セッションが切れたとき
+`session-expired` というエラーでジョブが赤くなり、GitHub から通知が届きます(`debug` の `session-expired.png` も保存されます)。手順 3.5 の `login-local --upload` をもう一度実行すれば復旧します。頻繁に切れる場合(たとえば数日おき)、この方式は運用の手間が大きいので、次のどちらかを検討してください。
+- 認証メールを自動で読み取る(IMAP / Gmail API などでコードやリンクを取得)。メールボックスへのアクセス権をもう1つ預けることになります。
+- GitHub Actions ではなく、手元の PC や小さな VM に常駐させて、同じコマンドを cron で実行する(ブラウザのログイン状態を保てます)。
+
+## 動作の仕様
+- 「反映済み」の判定は S3 の ETag(と、対応キー)。同じ CSV を二重に差し替えません。反映するたびに `.base-sync/state.json` を更新するので、途中で失敗しても反映済みの分はやり直しません。
+- ダウンロード時に ETag を指定し、一覧取得後に CSV が上書きされていたら失敗させます(次回実行で最新を再取得)。
+- 0 バイトのファイルは BASE へ送りません。CSV の中身は加工せず、そのまま渡します。
+- 1 商品の失敗で他の商品は止まりません。失敗があればジョブは赤くなり、GitHub の通知(メール等)が届きます。
+- 対応表にあるのに S3 に一度もファイルが無い場合(キーの打ち間違いの疑い)はエラーにします。
+- 手動で BASE 画面を更新した場合、その商品は S3 が変わるまで再度は上書きされません。強制的にやり直したい場合は `state.json` から該当商品を削除してください。
+
+## ローカルでの実行・テスト
+```bash
+pip install -r requirements-dev.txt
+python -m playwright install chromium
+python -m pytest
+```
+```bash
+export PYTHONPATH=src S3_BUCKET=<bucket>   # AWS 認証情報も必要。事前に login-local --upload でセッションを保存
+python -m base_sync plan
+python -m base_sync run --dry-run
+HEADLESS=0 python -m base_sync inspect --item <商品ID>   # ブラウザを表示して確認
+```
+
+## 商品画像の生成
+`config/images.csv` に1行1枚で書くと、BASE の商品画像(1280×1280 の PNG)を作ります。
+
+```csv
+filename,category,name,areas,count,price,kind
+chugoku.png,地域別,中国地方,"岡山県、広島県、鳥取県、島根県、山口県","約3,000件",2000,
+```
+- `areas` は「、」区切りで、3つずつ自動で改行されます。`count` と `areas` は空欄でも構いません。`kind` を省略すると「CSVデータ」です。
+- 長い見出し(`category` 6文字以上、`name` 10文字以上)は、はみ出さないよう自動で縮小します。
+- 作り方: Actions の「商品画像の生成」を手動実行して artifact `product-images` をダウンロード、または手元で次のとおり。
+  ```bash
+  sudo apt-get install -y fonts-noto-cjk   # 日本語フォント(Mac/Windows は不要)
+  PYTHONPATH=src python -m base_sync images --out images
+  ```
+- 画像を BASE の商品に自動で登録する機能はまだありません(生成のみ)。
+
+## 新規商品の準備(件数・金額・商品画像)
+S3 の CSV から、商品登録に必要な情報を一括で作ります。
+
+1. `config/products.csv` に1行書く(`s3_key`, `source`=データ取得元(例: au), `name`=商品名の後半(例: データリスト))
+2. 実行: `PYTHONPATH=src S3_BUCKET=<bucket> python -m base_sync prepare`(AWS 認証情報が必要)
+3. `products/<slug>/` に `image.png`(商品画像)と `product.json`(商品名・説明文・件数・金額)ができます。
+
+- **件数**: CSV のデータ行数(ヘッダー行・空行を除く。UTF-8 / Shift_JIS 自動判別)
+- **金額**: 件数 × 0.7 円を 100 円単位で切り捨て(例: 123,456件 → 86,400円)。143件未満は 0 円になるためエラー
+- **商品画像**: データ取得元 / データ形式 / 件数 / 金額を載せたダーク基調のデザイン(`images.csv` で `template=modern` を指定しても作れます)
+
+## 構成
+```
+src/base_sync/
+  mapping.py      対応表の読み込み・検証
+  s3.py           最新オブジェクト探索 / ダウンロード / 状態(state)保存
+  sync.py         差し替え計画の作成と実行
+  base_client.py  BASE 管理画面の操作(Playwright)
+  cli.py          plan / run / keepalive / inspect / login-local / images
+  images.py       商品画像の生成(simple / modern)
+  products.py     新規商品の準備(件数・金額・画像・商品情報)
+config/mapping.csv   対応表
+config/images.csv    商品画像の定義
+config/products.csv  新規商品の定義(prepare 用)
+.github/workflows/sync.yml
+tests/
+```

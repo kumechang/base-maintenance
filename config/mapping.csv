@@ -1,0 +1,9 @@
+# S3 のCSVと BASE 商品の対応表。先頭が # の行は無視されます。
+# s3_key       : S3 のオブジェクトキー。* ? が使えます(複数ヒットしたら LastModified が最新のもの)
+# base_item_id : BASE 管理画面の商品URL(.../items/edit/<この数字>)の商品ID
+# upload_name  : (任意) BASE に載せるファイル名。省略すると S3 キーのファイル名
+#
+# 例:
+# csv/products-*.csv,123456789,products.csv
+# csv/sales-latest.csv,123456790,
+s3_key,base_item_id,upload_name
