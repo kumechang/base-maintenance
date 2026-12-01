@@ -35,6 +35,7 @@ class ImageSpec:
     kind: str = "CSVデータ"
     template: str = "simple"  # simple=サンプル再現版 / modern=ダーク基調のデザイン版
     source: str = ""  # modern 用: データ取得元(例: au)
+    acquired: str = ""  # modern 用: データ取得日(例: 2026.12.01)。空なら表示しない
 
 
 def load_specs(path: str) -> list[ImageSpec]:
@@ -136,6 +137,10 @@ body{{position:relative;overflow:hidden;color:#fff;
   font-family:"Liberation Sans","Noto Sans CJK JP",Arial,sans-serif;
   background:linear-gradient(180deg,#fff 30%,#c9d6ff);-webkit-background-clip:text;color:transparent}}
 .name{{position:absolute;left:98px;top:470px;font-size:{name_size}px;font-weight:700;letter-spacing:.04em;color:rgba(255,255,255,.92)}}
+.acq{{position:absolute;right:98px;top:482px;padding:12px 26px;border-radius:999px;display:flex;align-items:baseline;gap:14px;
+  background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.22);white-space:nowrap}}
+.acq .k{{font-size:25px;font-weight:500;letter-spacing:.1em;color:rgba(255,255,255,.65)}}
+.acq .v{{font:700 40px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.04em;color:#fff}}
 .rule{{position:absolute;left:98px;right:98px;top:572px;height:2px;background:linear-gradient(90deg,{ORANGE},rgba(255,120,28,0))}}
 .card{{position:absolute;top:620px;height:230px;border-radius:30px;padding:34px 40px;
   background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.04));border:2px solid rgba(255,255,255,.16)}}
@@ -162,6 +167,7 @@ body{{position:relative;overflow:hidden;color:#fff;
 <div class="tag">DIGITAL DATA</div>
 <div class="srcwrap"><div class="source" id="src">{e(s.source)}</div></div>
 <div class="name">{e(s.name)}</div>
+{f'<div class="acq"><span class="k">データ取得日</span><span class="v">{e(s.acquired)}</span></div>' if s.acquired else ''}
 <div class="rule"></div>
 <div class="card fmt">{FILE_ICON}<div class="txt"><div class="lab">購入データ形式</div><div class="fmtv">{e(fmt)}</div></div></div>
 <div class="card cnt"><div class="lab">データ件数</div>

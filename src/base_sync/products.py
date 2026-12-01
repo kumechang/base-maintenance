@@ -10,12 +10,14 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 from .images import ImageSpec, render_all
 from .mapping import MappingRow
 from .s3 import download, find_latest
 
+JST = timezone(timedelta(hours=9))
 UNIT_PRICE_NUM, UNIT_PRICE_DEN = 7, 10  # 0.7 円/件(浮動小数の誤差を避けるため整数の分数で持つ)
 PRICE_STEP = 100
 
@@ -96,9 +98,20 @@ def build_title(p: ProductSpec, count: int) -> str:
     return f"{p.source}{p.name}({p.fmt}データ/約{approx_count(count):,}件)"
 
 
-def build_description(p: ProductSpec, count: int, columns: list[str]) -> str:
+def acquired_date(last_modified: datetime):
+    """データ取得日 = S3 上の CSV の最終更新日(日本時間)。クローラーが CSV をアップロードした日。"""
+    return last_modified.astimezone(JST).date()
+
+
+def jp_date(d) -> str:
+    return f"{d.year}年{d.month}月{d.day}日"
+
+
+def build_description(p: ProductSpec, count: int, columns: list[str], acquired=None) -> str:
     """既存商品(中国地方など)の説明文の構成に合わせる: 概要 → 含まれている項目 → 商品送付方法 → 注記。"""
     parts = [f"{p.source}に出店している企業のリストです。約{approx_count(count):,}件のデータが入っている{p.fmt}ファイルです。"]
+    if acquired:
+        parts.append(f"■データ取得日\n{jp_date(acquired)}")
     if columns:
         parts.append("■データに含まれている項目\n" + "\n".join(columns))
     parts.append(f"■商品送付方法\n決済完了後、{p.fmt}ファイルをダウンロードすることができます。")
@@ -118,19 +131,21 @@ def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
             count = count_records(local)
             columns = read_header(local)
             price = compute_price(count)
+            acquired = acquired_date(obj.last_modified)
             if price <= 0:
                 raise ProductError(f"{obj.key}: 件数 {count} では金額が 0 円になります(143件未満)")
             dest = out_dir / p.slug
             dest.mkdir(parents=True, exist_ok=True)
             render_all(
-                [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source)], dest
+                [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source, acquired.strftime("%Y.%m.%d"))], dest
             )
             info = {
                 "title": build_title(p, count),
                 "source": p.source, "name": p.name, "format": p.fmt,
                 "count": count, "count_display": approx_count(count), "price": price,
                 "columns": columns,
-                "description": build_description(p, count, columns),
+                "acquired_on": acquired.isoformat(),
+                "description": build_description(p, count, columns, acquired),
                 "s3_key": obj.key, "s3_etag": obj.etag,
                 "csv_filename": p.upload_name,
                 "image": "image.png",
