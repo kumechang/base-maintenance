@@ -416,23 +416,38 @@ class BaseClient:
 # 画像入力欄まわりの部品(ボタン・画像・並べ替え用の要素など)を、値を出さずに一覧する(画像の差し替え処理の調整用)
 _IMAGE_AREA_JS = """() => {
   const inp = document.querySelector('input[type=file][accept^="image"]');
-  if (!inp) return [];
-  let box = inp;
-  for (let i = 0; i < 6 && box.parentElement; i++) {
-    box = box.parentElement;
-    if (box.querySelectorAll('img').length || box.querySelectorAll('button').length > 1) break;
-  }
   const out = [];
   const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-  for (const e of [box, ...box.querySelectorAll('*')]) {
-    if (out.length >= 80) break;
-    const tag = e.tagName.toLowerCase();
-    if (['path', 'svg', 'g', 'circle', 'rect', 'use'].includes(tag)) continue;
-    const text = ((e.children.length === 0 ? e.textContent : '') || '').trim().slice(0, 30);
-    const src = tag === 'img' ? (e.getAttribute('src') || '').replace(/[?#].*$/, '').split('/').slice(-1)[0].slice(0, 30) : '';
-    out.push({tag, id: e.id || '', cls: (typeof e.className === 'string' ? e.className : '').slice(0, 50),
-      type: e.getAttribute('type') || '', aria: e.getAttribute('aria-label') || '', alt: e.getAttribute('alt') || '',
-      role: e.getAttribute('role') || '', draggable: e.getAttribute('draggable') || '', text, src, visible: visible(e)});
+  const cls = e => (typeof e.className === 'string' ? e.className : '').slice(0, 50);
+  const fname = u => (u || '').replace(/[?#].*$/, '').split('/').slice(-1)[0].slice(0, 30);
+  const skip = ['path', 'svg', 'g', 'circle', 'rect', 'use'];
+  if (inp) {
+    // 画像入力欄から、「商品画像」の見出しなどを含む大きな囲みまで上がり、その中の部品を並べる
+    let box = inp;
+    for (let i = 0; i < 8 && box.parentElement; i++) {
+      box = box.parentElement;
+      if (box.querySelector('h1,h2,h3,h4') && box.querySelectorAll('button').length > 1) break;
+    }
+    out.push({where: 'section', tag: box.tagName.toLowerCase(), cls: cls(box), descendants: box.querySelectorAll('*').length});
+    for (const e of box.querySelectorAll('*')) {
+      if (out.length >= 120) break;
+      const tag = e.tagName.toLowerCase();
+      if (skip.includes(tag)) continue;
+      const text = ((e.children.length === 0 ? e.textContent : '') || '').trim().slice(0, 30);
+      const bg = getComputedStyle(e).backgroundImage;
+      out.push({tag, id: e.id || '', cls: cls(e), type: e.getAttribute('type') || '', aria: e.getAttribute('aria-label') || '',
+        alt: e.getAttribute('alt') || '', role: e.getAttribute('role') || '', draggable: e.getAttribute('draggable') || '',
+        text, src: tag === 'img' ? fname(e.getAttribute('src')) : '', bg: bg && bg !== 'none' ? fname(bg.replace(/^url\(["']?|["']?\)$/g, '')) : '',
+        visible: visible(e)});
+    }
+  }
+  // ページ全体の img(商品画像のサムネイルがどこに出ているかを調べる)
+  for (const e of document.querySelectorAll('main img, form img, #root img, img')) {
+    if (out.length >= 160) break;
+    const w = e.naturalWidth || e.width;
+    if (w && w < 24) continue;
+    out.push({where: 'page-img', src: fname(e.currentSrc || e.getAttribute('src')), alt: e.getAttribute('alt') || '', cls: cls(e),
+      parent: cls(e.parentElement || document.body), grand: cls((e.parentElement || {}).parentElement || document.body), visible: visible(e)});
   }
   return out;
 }"""
