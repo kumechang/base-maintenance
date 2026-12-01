@@ -54,3 +54,16 @@ def test_render_modern_png(tmp_path):
     from base_sync.images import render_all
     [p] = render_all([ImageSpec("m.png", "", "データリスト", "", "123,456件", 86400, "CSVデータ", "modern", "au")], tmp_path)
     assert Image.open(p).size == (1280, 1280)
+
+
+def test_long_source_fits_within_frame(tmp_path):
+    """データ取得元が長くても、左右の枠(1112px)からはみ出さず自動で縮む。"""
+    from base_sync.base_client import browser_session
+    from base_sync.images import render_html
+    with browser_session() as page:
+        page.set_viewport_size({"width": 1280, "height": 1280})
+        page.set_content(render_html(ImageSpec("a.png", "", "店舗リスト", "", "5,185件", 3600, "CSVデータ", "modern", "au PAY マーケット")))
+        page.wait_for_function("window.__ready === true")
+        assert page.evaluate("document.getElementById('src').scrollWidth") <= 1112
+        short = page.evaluate("parseFloat(getComputedStyle(document.getElementById('src')).fontSize)")
+        assert short < 300  # 縮小されている

@@ -40,6 +40,22 @@ def count_records(path: Path, has_header: bool = True) -> int:
     raise ProductError(f"{path.name}: 文字コードを判別できません(UTF-8 / Shift_JIS 以外)")
 
 
+def approx_count(count: int) -> int:
+    """表示用の件数。100件単位に四捨五入(既存商品の「約3,000件」「約11,300件」の書き方に合わせる)。"""
+    return (count + 50) // 100 * 100
+
+
+def read_header(path: Path) -> list[str]:
+    """CSV の1行目(列名)だけを読む。データ行は読まない。"""
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            with open(path, encoding=enc, newline="") as f:
+                return [c.strip() for c in next(csv.reader(f), []) if c.strip()]
+        except UnicodeDecodeError:
+            continue
+    return []
+
+
 @dataclass(frozen=True)
 class ProductSpec:
     s3_key: str  # 完全一致、または * ? を含むパターン(最新を採用)
@@ -62,12 +78,19 @@ def load_products(path: str) -> list[ProductSpec]:
     return out
 
 
-def build_description(p: ProductSpec, count: int, price: int) -> str:
-    return (
-        f"{p.source}のデータリスト({p.fmt}形式)です。\n"
-        f"・データ取得元: {p.source}\n・データ形式: {p.fmt}\n・データ件数: {count:,}件\n・販売価格: {price:,}円\n"
-        "購入後、ダウンロードしてご利用いただけます。"
-    )
+def build_title(p: ProductSpec, count: int) -> str:
+    """既存商品に合わせた商品名。例: au PAY マーケット法人名簿全件データ(CSVデータ/約5,200件)"""
+    return f"{p.source}{p.name}({p.fmt}データ/約{approx_count(count):,}件)"
+
+
+def build_description(p: ProductSpec, count: int, columns: list[str]) -> str:
+    """既存商品(中国地方など)の説明文の構成に合わせる: 概要 → 含まれている項目 → 商品送付方法 → 注記。"""
+    parts = [f"{p.source}に出店している企業のリストです。約{approx_count(count):,}件のデータが入っている{p.fmt}ファイルです。"]
+    if columns:
+        parts.append("■データに含まれている項目\n" + "\n".join(columns))
+    parts.append(f"■商品送付方法\n決済完了後、{p.fmt}ファイルをダウンロードすることができます。")
+    parts.append("※データはすべてインターネットに公開されているものを弊社が独自に集めたものです。")
+    return "\n\n".join(parts)
 
 
 def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
@@ -80,19 +103,21 @@ def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
             local = Path(tmp) / PurePosixPath(obj.key).name
             download(s3, bucket, obj, str(local))
             count = count_records(local)
+            columns = read_header(local)
             price = compute_price(count)
             if price <= 0:
                 raise ProductError(f"{obj.key}: 件数 {count} では金額が 0 円になります(143件未満)")
             dest = out_dir / p.slug
             dest.mkdir(parents=True, exist_ok=True)
             render_all(
-                [ImageSpec("image.png", "", p.name, "", f"{count:,}件", price, p.fmt, "modern", p.source)], dest
+                [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source)], dest
             )
             info = {
-                "title": f"{p.source} {p.name}｜{count:,}件｜{p.fmt}",
+                "title": build_title(p, count),
                 "source": p.source, "name": p.name, "format": p.fmt,
-                "count": count, "price": price,
-                "description": build_description(p, count, price),
+                "count": count, "count_display": approx_count(count), "price": price,
+                "columns": columns,
+                "description": build_description(p, count, columns),
                 "s3_key": obj.key, "s3_etag": obj.etag,
                 "csv_filename": local.name,
                 "image": "image.png",
