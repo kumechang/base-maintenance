@@ -19,7 +19,7 @@ from playwright.sync_api import Page, TimeoutError as PWTimeout, sync_playwright
 # 接続先。本番は BASE の管理画面。テスト時のみモックサーバーに差し替える。
 ADMIN_ORIGIN = os.environ.get("BASE_ADMIN_ORIGIN", "https://admin.thebase.com").rstrip("/")
 LOGIN_URL = f"{ADMIN_ORIGIN}/users/login"
-DEFAULT_EDIT_URL = ADMIN_ORIGIN + "/items/edit/{item_id}"
+DEFAULT_EDIT_URL = ADMIN_ORIGIN + "/shop_admin/items/edit/{item_id}"  # 実画面で確認済み
 SAVE_BUTTON_RE = re.compile(r"^\s*(保存|保存する|更新|更新する|登録|登録する|変更を保存)\s*$")
 
 # 「デジタルコンテンツ欄の <input type=file>」を、画像アップロード欄と区別して探す。
@@ -70,7 +70,7 @@ class BaseClient:
     def __init__(self, page: Page, debug_dir: Path):
         self.page = page
         self.debug_dir = debug_dir
-        self.edit_url = os.environ.get("BASE_ITEM_EDIT_URL", DEFAULT_EDIT_URL)
+        self.edit_url = os.environ.get("BASE_ITEM_EDIT_URL") or DEFAULT_EDIT_URL  # 空文字(未設定の Actions 変数)は既定値
         self.file_input_selector = os.environ.get("BASE_FILE_INPUT_SELECTOR", "").strip()
         self.delete_selector = os.environ.get("BASE_DELETE_FILE_SELECTOR", "").strip()
         self.save_selector = os.environ.get("BASE_SAVE_SELECTOR", "").strip()
@@ -181,14 +181,107 @@ class BaseClient:
             self.dump(f"item-{item_id}-verify-failed")
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした")
 
+    # ---- 新規登録(デジタルコンテンツ商品) ----
+    ADD_DIGITAL_PATH = "/shop_admin/items/add?itemType=digital"  # 実画面で確認済み
+
+    def _js_click(self, selector: str) -> None:
+        """見た目を隠したラジオ/チェックでも確実に押すため、DOM の click() を直接呼ぶ。"""
+        loc = self.page.locator(selector)
+        if loc.count() != 1:
+            raise BaseError(f"画面要素 {selector} が {loc.count()} 件(1件のはず)。画面が変わった可能性があります")
+        loc.evaluate("e => e.click()")
+
+    def _check_category(self, label: str) -> None:
+        ok = self.page.evaluate(
+            """(label) => {
+              for (const el of document.querySelectorAll('input[type=checkbox]')) {
+                if (el.id === 'orderfirst') continue;
+                const box = el.closest('label') || el.parentElement;
+                if (box && box.innerText.trim() === label) { if (!el.checked) el.click(); return true; }
+              }
+              return false;
+            }""",
+            label,
+        )
+        if not ok:
+            raise BaseError(f"カテゴリ「{label}」が見つかりません。先に BASE 管理画面でカテゴリを作成してください")
+
+    def create_digital_item(self, *, title: str, description: str, price: int, stock: int,
+                            image_path: Path, file_path: Path, upload_name: str,
+                            publish: bool = False, category: str = "") -> str:
+        """デジタルコンテンツ商品を新規登録し、BASE の商品IDを返す。既定は非公開で登録する。"""
+        p = self.page
+        p.goto(ADMIN_ORIGIN + self.ADD_DIGITAL_PATH, wait_until="domcontentloaded")
+        p.wait_for_load_state("networkidle")
+        if "/users/login" in p.url:
+            raise LoginError("セッションが切れました")
+        try:
+            p.fill("#itemDetail_name", title)
+            p.fill("#itemDetail_detail", description)
+            p.fill("#itemDetail_price", str(price))
+            p.fill("#itemDetail_stock", str(stock))
+
+            # 画像: accept が image/* の入力欄 / CSV: それ以外の入力欄(どちらも1つずつのはず)
+            img_in = p.locator("input[type=file][accept^='image']")
+            file_in = p.locator("input[type=file]:not([accept^='image'])")
+            if img_in.count() != 1 or file_in.count() != 1:
+                raise BaseError(f"ファイル入力欄の数が想定と違います(画像 {img_in.count()} / ファイル {file_in.count()})")
+            img_in.set_input_files(str(image_path))
+            p.wait_for_load_state("networkidle")
+            file_in.set_input_files(str(file_path))
+            try:
+                p.get_by_text(upload_name, exact=False).first.wait_for(timeout=120_000)
+            except PWTimeout:
+                raise BaseError(f"CSV のアップロード後にファイル名 {upload_name} が画面に表示されませんでした") from None
+
+            self._js_click("#displaytrue0" if publish else "#displayfalse1")
+            if category:
+                self._check_category(category)
+
+            p.get_by_role("button", name="商品を登録", exact=True).click()
+            p.wait_for_url(re.compile(r"/shop_admin/items/edit/\d+"), timeout=90_000)
+        except (PWTimeout, BaseError):
+            self.dump("create-item-failed")
+            raise
+        m = re.search(r"/items/edit/(\d+)", p.url)
+        if not m:
+            self.dump("create-item-no-id")
+            raise BaseError(f"登録後の商品IDを取得できませんでした: {p.url}")
+        return m.group(1)
+
+    def verify_item(self, item_id: str, *, title: str, price: int, upload_name: str) -> None:
+        """登録した商品の編集ページを開き直し、商品名・価格・ファイル名が保存されていることを確認する。"""
+        p = self.page
+        p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
+        p.wait_for_load_state("networkidle")
+        got_title = p.locator("#itemDetail_name").input_value()
+        got_price = p.locator("#itemDetail_price").input_value().replace(",", "")
+        problems = []
+        if got_title != title:
+            problems.append(f"商品名が違います: {got_title!r}")
+        if got_price != str(price):
+            problems.append(f"価格が違います: {got_price!r}")
+        if p.get_by_text(upload_name, exact=False).count() == 0:
+            problems.append(f"ファイル名 {upload_name} が表示されていません")
+        if problems:
+            self.dump(f"item-{item_id}-verify-failed")
+            raise BaseError(f"商品 {item_id} の登録内容を確認できません: " + " / ".join(problems))
+
     # ---- 画面調査用 ----
-    def inspect_item(self, item_id: str = "", path: str = "") -> None:
+    def inspect_item(self, item_id: str = "", path: str = "", clicks: list[str] | None = None) -> None:
         """商品編集ページ(item_id)または任意の管理画面パス(例 /items/add)の構造を出力する。"""
         p = self.page
         url = ADMIN_ORIGIN + path if path else self.edit_url.format(item_id=item_id)
         p.goto(url, wait_until="domcontentloaded")
         p.wait_for_load_state("networkidle")
         print("URL:", p.url, "/ title:", p.title())
+        for text in clicks or []:
+            # 画面上の表示文字でボタン/リンクを順にクリックして、遷移先を調べる(人が辿る操作の再現)
+            target = p.get_by_text(text, exact=True).locator("visible=true").first
+            target.click()
+            p.wait_for_load_state("networkidle")
+            p.wait_for_timeout(1000)
+            print(f"click {text!r} -> URL: {p.url} / title: {p.title()}")
         self.dump(f"inspect-{item_id or path.strip(chr(47)).replace(chr(47), chr(95))}")
         print("--- 見出し ---")
         for h in p.locator("h1, h2, h3, h4").all():
@@ -204,6 +297,18 @@ class BaseClient:
         print("--- input[type=file] ---")
         for c in p.evaluate(_FIND_FILE_INPUT_JS):
             print(" ", c)
+        print("--- リンク先(デジタル/登録/追加を含むもの) ---")
+        lp = re.compile(r"デジタル|digital|登録|追加|add", re.I)
+        seen = set()
+        for el in p.locator("a[href]").all():
+            try:
+                t = (el.inner_text() or el.get_attribute("aria-label") or "").strip().replace("\n", " ")[:40]
+                h = el.get_attribute("href") or ""
+            except Exception:
+                continue
+            if (lp.search(t) or lp.search(h)) and (t, h) not in seen:
+                seen.add((t, h))
+                print(f"  {t!r} -> {h}")
         print("--- ボタン/リンク(保存・削除・ファイル・デジタル・アップロード等) ---")
         pat = re.compile(r"保存|更新|登録|削除|ファイル|デジタル|アップロード|画像|追加|公開|非公開")
         for el in p.locator("button, a, label").all():

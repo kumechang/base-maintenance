@@ -14,6 +14,9 @@ on:
       item:
         description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
         required: false
+      clicks:
+        description: "inspect 用: path のページで順にクリックする表示文字(カンマ区切り。例: 商品を登録,デジタルコンテンツ)"
+        required: false
       path:
         description: "inspect 用: 管理画面のパス(例: /items/add で新規商品登録ページを調べる)。item より優先"
         required: false
@@ -91,8 +94,13 @@ jobs:
       - name: 画面調査(inspect)
         if: env.MODE == 'inspect'
         run: |
+          CLICK_ARGS=()
+          if [ -n "$INSPECT_CLICKS" ]; then
+            IFS=',' read -ra CL <<< "$INSPECT_CLICKS"
+            for c in "${CL[@]}"; do CLICK_ARGS+=(--click "$c"); done
+          fi
           if [ -n "$INSPECT_PATH" ]; then
-            python -m base_sync inspect --path "$INSPECT_PATH"
+            python -m base_sync inspect --path "$INSPECT_PATH" "${CLICK_ARGS[@]}"
           else
             python -m base_sync inspect --item "$INSPECT_ITEM"
           fi
@@ -100,6 +108,7 @@ jobs:
           PYTHONPATH: src
           INSPECT_PATH: ${{ inputs.path }}
           INSPECT_ITEM: ${{ inputs.item }}
+          INSPECT_CLICKS: ${{ inputs.clicks }}
 
       # 失敗時/調査時のスクリーンショットとHTML。管理画面の内容が写るため、public リポジトリでは保存しません
       - name: デバッグ情報を保存(private リポジトリのみ)

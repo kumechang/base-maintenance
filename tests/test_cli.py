@@ -32,3 +32,40 @@ def test_dry_run_changes_nothing(monkeypatch, tmp_path):
 def test_missing_never_synced_fails(monkeypatch, tmp_path):
     _setup(monkeypatch, tmp_path, with_object=False)
     assert cli.main(["plan"]) == 1
+
+
+def _products_env(monkeypatch, tmp_path):
+    s3 = FakeS3()
+    s3.put("shops/aupay/aupay_latest.csv", ("会社名,住所\n" + "".join(f"x{i},y\n" for i in range(2000))).encode("utf-8"))
+    spec = tmp_path / "products.csv"
+    spec.write_text("s3_key,source,name,format,slug\nshops/aupay/aupay_latest.csv,au PAY マーケット,法人名簿全件データ,CSV,au\n", encoding="utf-8")
+    mapping = tmp_path / "mapping.csv"; mapping.write_text("s3_key,base_item_id,upload_name\n", encoding="utf-8")
+    monkeypatch.setattr(cli.boto3, "client", lambda *_: s3)
+    monkeypatch.setenv("S3_BUCKET", "b"); monkeypatch.setenv("MAPPING_SOURCE", str(mapping))
+    return s3, spec
+
+
+def test_register_dry_run_registers_nothing(monkeypatch, tmp_path, capsys):
+    s3, spec = _products_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "browser_session", lambda **k: (_ for _ in ()).throw(AssertionError("ブラウザを起動してはいけない")))
+    assert cli.main(["register", "--dry-run", "--spec", str(spec), "--out", str(tmp_path / "out")]) == 0
+    out = capsys.readouterr().out
+    assert "DRY" in out and "非公開" in out and "¥1,400" in out and "aupay.csv" in out
+    assert ".base-sync/state.json" not in s3.objs
+
+
+def test_register_skips_already_registered(monkeypatch, tmp_path, capsys):
+    s3, spec = _products_env(monkeypatch, tmp_path)
+    s3.put(".base-sync/state.json", b'{"version":1,"items":{},"registered":{"au":{"base_item_id":"555"}}}')
+    monkeypatch.setattr(cli, "browser_session", lambda **k: (_ for _ in ()).throw(AssertionError("二重登録のためブラウザを起動してはいけない")))
+    assert cli.main(["register", "--spec", str(spec), "--out", str(tmp_path / "out")]) == 0
+    assert "登録済み(BASE 商品ID 555)" in capsys.readouterr().out
+
+
+def test_state_registered_roundtrip():
+    from base_sync.s3 import StateStore
+    s3 = FakeS3()
+    st = StateStore(s3, "b", ".base-sync/state.json"); st.load()
+    st.mark_registered("au", "777", s3_key="k")
+    st2 = StateStore(s3, "b", ".base-sync/state.json"); st2.load()
+    assert st2.registered["au"]["base_item_id"] == "777"

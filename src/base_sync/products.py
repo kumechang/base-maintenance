@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -62,7 +63,10 @@ class ProductSpec:
     source: str  # データ取得元(例: au)
     name: str  # 商品名の後半(例: データリスト)
     fmt: str = "CSV"
-    slug: str = ""  # 出力フォルダ名。省略時は S3 キーのファイル名から作る
+    slug: str = ""  # 出力フォルダ名/登録済みの識別子。省略時は S3 キーのファイル名から作る
+    upload_name: str = ""  # BASE に載せる(購入者がダウンロードする)ファイル名。省略時は S3 のファイル名から「_latest」を除いたもの
+    stock: int = 9999  # BASE の在庫数
+    category: str = ""  # BASE の既存カテゴリ名(任意。画面上のカテゴリ名と完全一致。未作成のカテゴリは作れません)
 
 
 def load_products(path: str) -> list[ProductSpec]:
@@ -74,7 +78,16 @@ def load_products(path: str) -> list[ProductSpec]:
         if not (rec.get("s3_key") and rec.get("source") and rec.get("name")):
             raise ProductError(f"{path} {n} 行目: s3_key, source, name は必須です")
         slug = rec.get("slug") or re.sub(r"[^\w-]+", "-", PurePosixPath(rec["s3_key"]).stem.replace("*", "")).strip("-") or f"product{n}"
-        out.append(ProductSpec(rec["s3_key"], rec["source"], rec["name"], rec.get("format") or "CSV", slug))
+        stem = PurePosixPath(rec["s3_key"]).name
+        upload_name = rec.get("upload_name") or stem.replace("_latest", "")
+        if "*" in upload_name or "/" in upload_name:
+            raise ProductError(f"{path} {n} 行目: upload_name を指定してください(ワイルドカード/パス区切りは使えません)")
+        try:
+            stock = int(rec.get("stock") or 9999)
+        except ValueError:
+            raise ProductError(f"{path} {n} 行目: stock は数字で指定してください") from None
+        out.append(ProductSpec(rec["s3_key"], rec["source"], rec["name"], rec.get("format") or "CSV", slug,
+                               upload_name, stock, rec.get("category", "")))
     return out
 
 
@@ -119,10 +132,14 @@ def prepare_all(s3, bucket: str, spec_path: str, out_dir: Path) -> list[dict]:
                 "columns": columns,
                 "description": build_description(p, count, columns),
                 "s3_key": obj.key, "s3_etag": obj.etag,
-                "csv_filename": local.name,
+                "csv_filename": p.upload_name,
                 "image": "image.png",
             }
-            (dest / "product.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+            shutil.copyfile(local, dest / p.upload_name)  # BASE へのアップロード用(Actions の成果物には含めない)
+            info.update(slug=p.slug, upload_name=p.upload_name, stock=p.stock, category=p.category,
+                        csv_path=str(dest / p.upload_name), image_path=str(dest / "image.png"))
+            info_public = {k: v for k, v in info.items() if k not in ("csv_path", "image_path")}
+            (dest / "product.json").write_text(json.dumps(info_public, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"OK    {info['title']} → ¥{price:,}  ({dest}/)")
             results.append(info)
     return results
