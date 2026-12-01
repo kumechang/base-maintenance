@@ -30,7 +30,8 @@ DEFAULT_SESSION_KEY = ".base-sync/session.json"
 
 
 def env(name: str, default: str | None = None, required: bool = False) -> str:
-    v = os.environ.get(name, default)
+    # GitHub Actions は未設定の vars を空文字で渡すため、空文字も「未設定」として既定値を使う
+    v = os.environ.get(name) or default
     if required and not v:
         sys.exit(f"環境変数 {name} が未設定です")
     return v or ""
