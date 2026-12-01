@@ -5,7 +5,7 @@
 # format : 省略すると CSV
 # slug   : (任意) 出力フォルダ名
 #
-# 例: au,au/au-list.csv のように置いてある場合
-# s3_key,source,name,format,slug
-# csv/au.csv,au,データリスト,CSV,au
+# S3 のキーは S3_PREFIX(既定 shops/)を含めた完全なキーで書きます。
+# `<prefix>/<モール>/<モール>_latest.csv` が常に最新、`<モール>_YYYYMMDD.csv` が履歴です。
 s3_key,source,name,format,slug
+shops/aupay/aupay_latest.csv,au,店舗リスト,CSV,au

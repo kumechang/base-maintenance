@@ -91,9 +91,9 @@ jobs:
         env:
           PYTHONPATH: src
 
-      # 失敗時/調査時のスクリーンショットとHTML。管理画面の内容が写るため、必ず private リポジトリで運用してください
-      - name: デバッグ情報を保存
-        if: failure() || env.MODE == 'inspect'
+      # 失敗時/調査時のスクリーンショットとHTML。管理画面の内容が写るため、public リポジトリでは保存しません
+      - name: デバッグ情報を保存(private リポジトリのみ)
+        if: (failure() || env.MODE == 'inspect') && github.event.repository.private
         uses: actions/upload-artifact@v4
         with:
           name: debug

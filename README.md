@@ -23,13 +23,18 @@ S3 (新しい CSV) ──▶ GitHub Actions (毎時) ──▶ BASE 管理画面
 
 ## 初回セットアップ
 
-### 1. リポジトリは private で運用する
-失敗時のスクリーンショット(管理画面)を Actions の artifact に保存します。public だと第三者が見られます。
-private リポジトリの無料枠は月 2,000 分です。何も差し替えない回は約 30 秒〜1 分で終わるので、毎時実行で月 600〜700 分が目安です。足りなければ `.github/workflows/sync.yml` の `cron` を間引いてください(例: `"17 */3 * * *"`)。
+### 1. リポジトリの公開設定
+- **public のまま使う場合**: Actions の無料枠は無制限です。ただしログと artifact は誰でも見られます。そのため、管理画面のスクリーンショット(`debug`)は **public では保存しないようにしてあります**(`inspect` の結果もログの文字出力だけになります)。画面の調整が必要になったら、一時的に private にしてください。ログには CSV の中身(氏名・電話・メール)は出しません。出すのは件数・金額・商品IDだけです。変数(`vars.`)の値はマスクされずログに出ます。ロール ARN のアカウントIDが気になるなら `AWS_ROLE_ARN` を Secret にして、ワークフローの `vars.AWS_ROLE_ARN` を `secrets.AWS_ROLE_ARN` に変えてください。
+- **private にする場合**: 無料枠は月 2,000 分です。何も差し替えない回は約 30 秒〜1 分で終わるので、毎時実行で月 600〜700 分が目安です。足りなければ `cron` を間引いてください(例: `"17 */3 * * *"`)。
 
 ### 2. AWS: GitHub から S3 を読める IAM ロールを作る(アクセスキー不要の OIDC)
 1. IAM → ID プロバイダ → `token.actions.githubusercontent.com`(Audience: `sts.amazonaws.com`)を追加(未作成の場合)
-2. IAM ロールを作成し、信頼ポリシーを次のようにする(`<ACCOUNT_ID>` と `<OWNER>/<REPO>` を置き換え):
+2. IAM ロールを作成し、信頼ポリシーを次のようにする(`<ACCOUNT_ID>` を置き換え)。**`sub` はオーナーIDとリポジトリIDつきの書式です**(普通の `repo:owner/repo:…` では一致せず、`Not authorized to perform sts:AssumeRoleWithWebIdentity` になります)。このリポジトリの値は下記のとおり。`main` ブランチで動かすので `refs/heads/main` が必須で、開発ブランチで試すときだけ2行目も足します。
+   ```
+   repo:kumechang@9942779/base-maintenance@1464965064:ref:refs/heads/main
+   repo:kumechang@9942779/base-maintenance@1464965064:ref:refs/heads/claude/intelligent-volta-ry45w9   (試験用)
+   ```
+   すでに別のリポジトリ用のロールがある場合は、その信頼ポリシーの `sub` の配列に上の値を足せば再利用できます(ただし、そのロールの権限が広い場合は、このツール専用のロールを分けるほうが安全です)。
    ```json
    {
      "Version": "2012-10-17",
@@ -38,8 +43,12 @@ private リポジトリの無料枠は月 2,000 分です。何も差し替え�
        "Principal": {"Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"},
        "Action": "sts:AssumeRoleWithWebIdentity",
        "Condition": {
-         "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
-         "StringLike": {"token.actions.githubusercontent.com:sub": "repo:<OWNER>/<REPO>:*"}
+         "StringEquals": {
+           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+           "token.actions.githubusercontent.com:sub": [
+             "repo:kumechang@9942779/base-maintenance@1464965064:ref:refs/heads/main"
+           ]
+         }
        }
      }]
    }
@@ -56,6 +65,8 @@ private リポジトリの無料枠は月 2,000 分です。何も差し替え�
    }
    ```
    CSV 側には書き込み権限を与えません。状態ファイル(`.base-sync/state.json`)を別バケットに置きたい場合は、変数 `STATE_S3_URI` に `s3://別バケット/パス` を指定してください。
+
+> `shops/<モール>/<モール>_latest.csv`(最新)と `…_YYYYMMDD.csv`(履歴)の構成は、CSV をアップロードしている側のワークフロー(shoplist-crawler)に合わせています。バケットは「パブリックアクセスをすべてブロック」にしてください(CSV に個人情報が含まれるため)。
 
 ### 3. GitHub に設定を登録する
 Settings → Secrets and variables → Actions → Variables
