@@ -7,3 +7,4 @@
 # csv/products-*.csv,123456789,products.csv
 # csv/sales-latest.csv,123456790,
 s3_key,base_item_id,upload_name
+shops/aupay/aupay_latest.csv,167583674,aupay.csv

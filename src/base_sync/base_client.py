@@ -293,15 +293,23 @@ class BaseClient:
             )
         return created[0]
 
-    def update_item(self, item_id: str, *, description: str, category: str = "") -> None:
-        """登録済みの商品の説明文とカテゴリを更新する(価格・公開設定・ファイルには触れない)。"""
+    def update_item(self, item_id: str, *, description: str, category: str = "", title: str | None = None,
+                    price: int | None = None, publish: bool | None = None) -> None:
+        """登録済みの商品の説明文・カテゴリを更新する。title / price / publish は指定したときだけ変更する
+        (publish=True で公開、False で非公開。None なら公開設定には触れない)。ファイルには触れない。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
         p.wait_for_load_state("networkidle")
         if "/users/login" in p.url:
             raise LoginError("セッションが切れました")
         try:
+            if title is not None:
+                p.fill("#itemDetail_name", title)
+            if price is not None:
+                p.fill("#itemDetail_price", str(price))
             p.fill("#itemDetail_detail", description)
+            if publish is not None:
+                self._js_click("#displaytrue0" if publish else "#displayfalse1")
             if category:
                 self._check_category(category)
             p.get_by_role("button", name="変更を保存", exact=True).click()
@@ -321,7 +329,7 @@ class BaseClient:
         ))
 
     def verify_item(self, item_id: str, *, title: str, price: int, upload_name: str,
-                    description: str | None = None, category: str = "") -> None:
+                    description: str | None = None, category: str = "", public: bool | None = None) -> None:
         """登録した商品の編集ページを開き直し、商品名・価格・ファイル名が保存されていることを確認する。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
@@ -341,6 +349,10 @@ class BaseClient:
                 problems.append("説明文が一致しません")
         if category and not self._category_checked(category):
             problems.append(f"カテゴリ「{category}」が選択されていません")
+        if public is not None:
+            want = "#displaytrue0" if public else "#displayfalse1"
+            if not p.locator(want).is_checked():
+                problems.append(f"公開設定が「{'公開' if public else '非公開'}」になっていません")
         if problems:
             self.dump(f"item-{item_id}-verify-failed")
             raise BaseError(f"商品 {item_id} の登録内容を確認できません: " + " / ".join(problems))

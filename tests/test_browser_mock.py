@@ -57,12 +57,16 @@ document.getElementById('reg').addEventListener('click', async () => {
 
 EDIT_NEW = """<h1>商品編集</h1><input id=itemDetail_name value="{name}"><input id=itemDetail_price value="{price}">
 <textarea id=itemDetail_detail>{detail}</textarea><div id=cur>{file}</div>
+<label><input type=radio name=display id=displaytrue0 {pub}>公開</label>
+<label><input type=radio name=display id=displayfalse1 {priv}>非公開</label>
 <label><input type=checkbox id=c1 {c1}>Yahoo!ショッピング</label>
 <label><input type=checkbox id=c2 {c2}>au PAY マーケット</label>
 <button id=save>変更を保存</button>
 <script>
 document.getElementById('save').addEventListener('click', async () => {{
   await fetch('/update', {{method: 'POST', body: JSON.stringify({{detail: itemDetail_detail.value,
+    name: itemDetail_name.value, price: itemDetail_price.value,
+    display: displaytrue0.checked ? 'public' : (displayfalse1.checked ? 'private' : ''),
     cats: [c1.checked && 'Yahoo!ショッピング', c2.checked && 'au PAY マーケット'].filter(Boolean)}})}});
   location.reload();
 }});
@@ -111,6 +115,8 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith("/edit/777") and STORE["created"]:
             c = STORE["created"]
             return self._send(EDIT_NEW.format(name=c["name"], price=c["price"], file=c["file"], detail=c["detail"],
+                                              pub="checked" if c.get("display") == "public" else "",
+                                              priv="checked" if c.get("display") == "private" else "",
                                               c1="checked" if "Yahoo!ショッピング" in c["cats"] else "",
                                               c2="checked" if "au PAY マーケット" in c["cats"] else ""))
         if "/items/edit/" in self.path:
@@ -322,3 +328,24 @@ def test_update_existing_item_description_and_category(server, tmp_path):
             c.verify_item(item_id, title="商品A", price=100, upload_name="aupay.csv", description="別の説明")
     assert STORE["created"]["detail"] == new_desc and STORE["created"]["cats"] == ["au PAY マーケット"]
     assert STORE["created"]["price"] == "100"  # 価格は変更されない
+
+
+def test_update_item_title_price_and_publish(server, tmp_path):
+    """差し替え時の自動更新: 商品名・金額・説明文を更新し、非公開→公開にして、保存を検証する。"""
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    img, csv = _make_files(tmp_path)
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        item_id = c.create_digital_item(title="商品A(約5,200件)", description="古い", price=3600, stock=1,
+                                        image_path=img, file_path=csv, upload_name="aupay.csv")
+        assert STORE["created"]["display"] == "private"
+        c.update_item(item_id, description="新しい説明", category="au PAY マーケット",
+                      title="商品A(約6,000件)", price=4200, publish=True)
+        c.verify_item(item_id, title="商品A(約6,000件)", price=4200, upload_name="aupay.csv",
+                      description="新しい説明", category="au PAY マーケット", public=True)
+        with pytest.raises(base_client.BaseError, match="公開設定"):
+            c.verify_item(item_id, title="商品A(約6,000件)", price=4200, upload_name="aupay.csv", public=False)
+    assert STORE["created"]["display"] == "public" and STORE["created"]["price"] == "4200"
