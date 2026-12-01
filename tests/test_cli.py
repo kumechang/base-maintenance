@@ -69,3 +69,25 @@ def test_state_registered_roundtrip():
     st.mark_registered("au", "777", s3_key="k")
     st2 = StateStore(s3, "b", ".base-sync/state.json"); st2.load()
     assert st2.registered["au"]["base_item_id"] == "777"
+
+
+def test_register_update_dry_run_plans_update_of_registered(monkeypatch, tmp_path, capsys):
+    from contextlib import contextmanager
+
+    s3, spec = _products_env(monkeypatch, tmp_path)
+    s3.put(".base-sync/state.json", b'{"version":1,"items":{},"registered":{"au":{"base_item_id":"555"}}}')
+
+    class FakeClient:
+        def find_items_by_title(self, title):
+            return ["555"]
+
+    @contextmanager
+    def fake_session(s3_):
+        yield FakeClient()
+
+    monkeypatch.setattr(cli, "base_session", fake_session)
+    assert cli.main(["register", "--update", "--dry-run", "--spec", str(spec), "--out", str(tmp_path / "out")]) == 0
+    out = capsys.readouterr().out
+    assert "更新予定(説明文・カテゴリのみ): 商品ID 555" in out
+    assert "SKIP" not in out and "BASE 上の同名商品: 555" in out
+    assert s3.objs[".base-sync/state.json"]  # 状態は変わらない

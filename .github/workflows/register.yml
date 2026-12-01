@@ -7,6 +7,10 @@ on:
         description: "true=登録内容の確認のみ(BASE には何も登録しない) / false=BASE に新規登録する"
         type: boolean
         default: true
+      update:
+        description: "true=登録済みの商品も、説明文・カテゴリを最新の内容に更新する(価格・ファイル・公開設定は変更しない)"
+        type: boolean
+        default: false
       publish:
         description: "true=公開状態で登録 / false=非公開で登録(既定。確認してから BASE 管理画面で公開してください)"
         type: boolean
@@ -53,8 +57,10 @@ jobs:
           ARGS=()
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "$PUBLISH" = "true" ]; then ARGS+=(--publish); fi
+          if [ "$UPDATE" = "true" ]; then ARGS+=(--update); fi
           python -m base_sync register "${ARGS[@]}"
         env:
           PYTHONPATH: src
           DRY_RUN: ${{ inputs.dry_run }}
           PUBLISH: ${{ inputs.publish }}
+          UPDATE: ${{ inputs.update }}
