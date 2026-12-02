@@ -18,13 +18,13 @@ import os
 import sys
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import boto3
 
 from .base_client import BaseClient, ExistingItemError, LoginError, browser_session, pause
-from .mapping import MappingError, load_mapping
-from .s3 import SessionStore, StateStore, parse_s3_uri
+from .mapping import MappingError, MappingRow, load_mapping
+from .s3 import SessionStore, StateStore, download, find_latest, parse_s3_uri
 from .sync import Plan, build_plan, execute
 
 DEFAULT_STATE_KEY = ".base-sync/state.json"
@@ -374,7 +374,8 @@ def cmd_ls(args) -> int:
     s3 = boto3.client("s3")
     bucket = env("S3_BUCKET", required=True)
     n = 0
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=args.prefix):
+    prefix = "" if args.prefix in ("/", "*") else args.prefix  # / か * でバケット全体
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         for o in page.get("Contents", []):
             if o["Key"].endswith("/"):
                 continue
@@ -382,6 +383,51 @@ def cmd_ls(args) -> int:
             if n <= args.limit:
                 print(f"{o['Key']}  {o['Size']:,} bytes  {o['LastModified']:%Y-%m-%d %H:%M} UTC")
     print(f"{n} 件" + (f"(先頭 {args.limit} 件を表示)" if n > args.limit else ""))
+    return 0
+
+
+def cmd_items(args) -> int:
+    """BASE の商品一覧を読む(読み取りのみ)。--category を指定すると、そのカテゴリの商品だけ詳細(説明文・価格・公開状態)を出す。"""
+    with base_session(boto3.client("s3")) as client:
+        items = client.list_items()
+        print(f"商品一覧: {len(items)} 件")
+        shown = 0
+        for it in items:
+            info = client.read_item(it["id"])
+            cats = info["categories"]
+            if args.category and not any(args.category in c for c in cats):
+                if not args.all:
+                    continue
+            shown += 1
+            print(f"=== 商品ID {info['id']} / {'公開' if info['public'] else '非公開'} / ¥{info['price']} / 在庫 {info['stock']} / "
+                  f"画像 {info['images']} 枚 / カテゴリ: {', '.join(cats) or 'なし'}")
+            print(f"商品名: {info['title']}")
+            print(f"ファイル欄: {info['file_area']}")
+            if args.detail or args.category:
+                print("--- 説明文 ---")
+                print(info["description"])
+                print("--- ここまで ---")
+            pause(1)
+        print(f"表示: {shown} 件")
+    return 0
+
+
+def cmd_analyze(args) -> int:
+    """S3 の大きな CSV の構造を調べる(列名・行数・入力率・カテゴリ等の内訳のみ。個人情報の列と値の種類が多い列の中身は出さない)。"""
+    from .sample import analyze_csv
+
+    s3 = boto3.client("s3")
+    bucket = env("S3_BUCKET", required=True)
+    obj = find_latest(s3, bucket, MappingRow(args.key, "0", PurePosixPath(args.key).name))
+    if obj is None:
+        print(f"エラー: S3 に見つかりません: {args.key}")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="base-analyze-") as tmp:
+        local = Path(tmp) / "data.csv"
+        download(s3, bucket, obj, str(local))
+        print(f"s3://{bucket}/{obj.key} ({obj.size:,} bytes, {obj.last_modified:%Y-%m-%d %H:%M} UTC)")
+        for line in analyze_csv(local):
+            print(line)
     return 0
 
 
@@ -433,6 +479,16 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--update", action="store_true", help="登録済みの商品も、説明文・カテゴリを最新の内容に更新する")
     rg.add_argument("--publish", action="store_true", help="公開状態で登録する(既定は非公開)")
     rg.set_defaults(func=cmd_register)
+    it = sub.add_parser("items", help="BASE の商品一覧と詳細を読む(読み取りのみ)")
+    it.add_argument("--category", default="", help="このカテゴリ名を含む商品だけ詳細(説明文つき)を表示")
+    it.add_argument("--all", action="store_true", help="--category 指定時も他の商品の概要を表示")
+    it.add_argument("--detail", action="store_true", help="説明文も表示")
+    it.set_defaults(func=cmd_items)
+
+    an = sub.add_parser("analyze", help="S3 の大きな CSV の構造を調べる(列名・行数・入力率・カテゴリ等の内訳)")
+    an.add_argument("--key", required=True)
+    an.set_defaults(func=cmd_analyze)
+
     ls = sub.add_parser("ls", help="S3 のキー一覧を表示する(中身は読まない)")
     ls.add_argument("--prefix", default="shops/")
     ls.add_argument("--limit", type=int, default=200)

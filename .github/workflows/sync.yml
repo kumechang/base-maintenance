@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/)"
+        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/。/ で全体) / analyze=S3 の CSV の構造(path に S3 キー。列名・件数・カテゴリ内訳のみ) / items=BASE の商品一覧(item にカテゴリ名を入れると、そのカテゴリの商品の説明文まで表示)"
         type: choice
-        options: [sync, dry-run, inspect, keepalive, ls]
+        options: [sync, dry-run, inspect, keepalive, ls, items, analyze]
         default: dry-run
       item:
         description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
@@ -74,7 +74,7 @@ jobs:
 
       # 2) 対象があるときだけブラウザを用意して実行(何もない回は課金時間をほぼ使わない)
       - name: Playwright のブラウザをインストール
-        if: env.MODE == 'inspect' || env.MODE == 'keepalive' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
+        if: env.MODE == 'inspect' || env.MODE == 'items' || env.MODE == 'keepalive' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
         run: python -m playwright install --with-deps chromium
 
       # 商品画像(件数・金額・取得日入り)を作り直すため、日本語フォントが必要
@@ -100,6 +100,20 @@ jobs:
         env:
           PYTHONPATH: src
           LS_PREFIX: ${{ inputs.path }}
+
+      - name: CSV の構造を調べる(analyze。個人情報の列の中身は出さない)
+        if: env.MODE == 'analyze'
+        run: python -m base_sync analyze --key "$ANALYZE_KEY"
+        env:
+          PYTHONPATH: src
+          ANALYZE_KEY: ${{ inputs.path }}
+
+      - name: BASE の商品一覧(items。読み取りのみ)
+        if: env.MODE == 'items'
+        run: python -m base_sync items --category "$ITEMS_CATEGORY"
+        env:
+          PYTHONPATH: src
+          ITEMS_CATEGORY: ${{ inputs.item }}
 
       - name: セッション確認(keepalive)
         if: env.MODE == 'keepalive'

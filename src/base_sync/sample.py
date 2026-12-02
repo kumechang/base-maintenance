@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import csv
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -105,3 +107,57 @@ def sample_products(s3, bucket: str, spec_path: str, n_rows: int = 5) -> list[st
             download(s3, bucket, obj, str(local))
             outs.append(render(inspect_csv(local, n_rows), f"{p.slug}({obj.key})"))
     return outs
+
+
+_SENSITIVE_COL = re.compile(r"電話|tel|fax|メール|mail|氏名|代表者|責任者|担当|名前|住所|郵便", re.I)
+
+
+def _detect_encoding(path: Path) -> str:
+    """先頭だけで文字コードを判別する(大きなファイルを丸ごと読まない)。UTF-8(BOM可)でなければ Shift_JIS。"""
+    import codecs
+
+    head = path.open("rb").read(4 * 1024 * 1024)
+    dec = codecs.getincrementaldecoder("utf-8-sig")()
+    try:
+        dec.decode(head, final=False)  # 末尾で多バイト文字が途切れていても失敗にしない
+        return "utf-8-sig"
+    except UnicodeDecodeError:
+        return "cp932"
+
+
+def analyze_csv(path: Path, max_distinct: int = 300, top: int = 60) -> list[str]:
+    """大きな CSV の構造を調べる。列名・行数・列ごとの入力率と、値の種類が少ない列(カテゴリなど)の件数の内訳だけを出す。
+
+    個人情報になり得る列(氏名・連絡先・住所など)と、値の種類が多い列は、中身を出さない。
+    """
+    enc = _detect_encoding(path)
+    with open(path, encoding=enc, newline="") as f:
+        reader = csv.reader(f)
+        header = [c.strip() for c in next(reader, [])]
+        n = len(header)
+        rows = 0
+        filled = [0] * n
+        counters: list[dict | None] = [None if _SENSITIVE_COL.search(h) else {} for h in header]
+        for row in reader:
+            if not any(c.strip() for c in row):
+                continue
+            rows += 1
+            for i in range(min(n, len(row))):
+                v = row[i].strip()
+                if not v:
+                    continue
+                filled[i] += 1
+                d = counters[i]
+                if d is not None:
+                    d[v] = d.get(v, 0) + 1
+                    if len(d) > max_distinct or len(v) > 40:
+                        counters[i] = None  # 値の種類が多い/長い列は内訳を出さない
+    out = [f"文字コード: {enc} / 列数: {n} / データ行数: {rows:,}"]
+    for i, h in enumerate(header):
+        out.append(f"[{i + 1}] {h}: 入力あり {filled[i]:,} / {rows:,}")
+        d = counters[i]
+        if d:
+            items = sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))
+            out.append(f"    値の種類 {len(d)}: " + " / ".join(f"{k}={c:,}" for k, c in items[:top])
+                       + (f" …他 {len(d) - top} 種" if len(d) > top else ""))
+    return out
