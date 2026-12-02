@@ -176,7 +176,8 @@ class BaseClient:
             p.get_by_text(upload_name, exact=False).first.wait_for(timeout=120_000)
         except PWTimeout:
             self.dump(f"item-{item_id}-upload-timeout")
-            raise BaseError(f"商品 {item_id}: アップロード後にファイル名 {upload_name} が画面に表示されませんでした") from None
+            raise BaseError(f"商品 {item_id}: アップロード後にファイル名 {upload_name} が画面に表示されませんでした"
+                            f"(画面の状態: {self._upload_diagnostics()})") from None
 
         self._click_save()
         p.wait_for_load_state("networkidle")
@@ -188,6 +189,21 @@ class BaseClient:
         if p.get_by_text(upload_name, exact=False).count() == 0:
             self.dump(f"item-{item_id}-verify-failed")
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした")
+
+    def _upload_diagnostics(self) -> str:
+        """アップロードが終わらないときの原因調べ用: ファイル欄の文字と、エラーらしい表示の文字(商品の情報は含まない)。"""
+        try:
+            return str(self.page.evaluate(
+                """() => {
+                  const dc = document.getElementById('digitalContents');
+                  const box = dc ? (dc.closest('section,dl,div[class*=block]') || dc.parentElement) : null;
+                  const t = e => (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+                  const errs = [...document.querySelectorAll('[role=alert], [class*=rror], [class*=oast], [class*=lert]')].map(t).filter(Boolean).slice(0, 5);
+                  const f = dc && dc.files && dc.files[0] ? dc.files[0].name + ' ' + dc.files[0].size + 'bytes' : 'none';
+                  return {file_area: box ? t(box) : '', errors: errs, input_file: f};
+                }"""))
+        except Exception as e:  # 診断の失敗で本処理のエラーを隠さない
+            return f"取得できませんでした: {e}"
 
     # ---- 新規登録(デジタルコンテンツ商品) ----
     ADD_DIGITAL_PATH = "/shop_admin/items/add?itemType=digital"  # 実画面で確認済み
