@@ -391,3 +391,22 @@ def test_update_item_image_not_replaced_is_detected(server, tmp_path):
         item_id = c.create_digital_item(title="商品C", description="d", price=100, stock=1, image_path=img, file_path=csv, upload_name="aupay.csv")
         with pytest.raises(base_client.BaseError, match="入れ替わっていません"):
             c.update_item(item_id, description="d2", image_path=img)  # 同じファイル名 → 変化なしと判定
+
+
+def test_list_and_read_items_are_read_only(server, tmp_path):
+    """商品一覧と商品の詳細を読み取る(何も変更しない)。"""
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    img, csv = _make_files(tmp_path)
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        item_id = c.create_digital_item(title="商品D", description="説明文です", price=1200, stock=5, image_path=img,
+                                        file_path=csv, upload_name="aupay.csv", category="au PAY マーケット", publish=True)
+        before = dict(STORE["created"])
+        assert c.list_items() == [{"id": "777", "title": "商品D"}]
+        info = c.read_item(item_id)
+        assert info["title"] == "商品D" and info["price"] == "1200" and info["description"] == "説明文です"
+        assert info["categories"] == ["au PAY マーケット"] and info["public"] is True and info["images"] == 1
+        assert STORE["created"] == before

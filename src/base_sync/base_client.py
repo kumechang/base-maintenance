@@ -241,6 +241,58 @@ class BaseClient:
                     found.append(m.group(1))
         return found
 
+    def list_items(self, max_pages: int = 30) -> list[dict]:
+        """管理画面の商品一覧から、商品ID と商品名の一覧を返す(読み取りのみ)。"""
+        p = self.page
+        out: list[dict] = []
+        seen: set[str] = set()
+        for page_no in range(1, max_pages + 1):
+            p.goto(ADMIN_ORIGIN + self.ITEM_LIST_URL.format(page=page_no), wait_until="domcontentloaded")
+            p.wait_for_load_state("networkidle")
+            try:
+                p.wait_for_selector("a[href*='/items/edit/']", timeout=10_000)
+            except PWTimeout:
+                break
+            links = p.evaluate(
+                """() => [...document.querySelectorAll('a[href]')].map(a => ({
+                      href: a.getAttribute('href') || '', text: (a.innerText || '').trim() }))
+                   .filter(x => /\\/items\\/edit\\/\\d+/.test(x.href))"""
+            )
+            new = 0
+            for l in links:
+                m = re.search(r"/items/edit/(\d+)", l["href"])
+                if m and m.group(1) not in seen and l["text"]:
+                    seen.add(m.group(1))
+                    out.append({"id": m.group(1), "title": re.sub(r"\s+", " ", l["text"])})
+                    new += 1
+            if not new:
+                break
+        return out
+
+    def read_item(self, item_id: str) -> dict:
+        """商品編集ページから、商品名・価格・説明文・チェック済みカテゴリ・公開状態・ファイル欄の表示を読む(読み取りのみ)。"""
+        p = self.page
+        p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
+        p.wait_for_load_state("networkidle")
+        if "/users/login" in p.url:
+            raise LoginError("セッションが切れました")
+        info = p.evaluate(
+            """() => {
+              const v = id => { const e = document.getElementById(id); return e ? e.value : ''; };
+              const cats = [...document.querySelectorAll('input[type=checkbox]')].filter(el => el.checked && el.id !== 'orderfirst')
+                .map(el => ((el.closest('label') || el.parentElement || {}).innerText || '').trim()).filter(Boolean);
+              const dc = document.getElementById('digitalContents');
+              const box = dc ? (dc.closest('section,dl,div[class*=block]') || dc.parentElement) : null;
+              return {title: v('itemDetail_name'), price: v('itemDetail_price'), stock: v('itemDetail_stock'), description: v('itemDetail_detail'),
+                      categories: cats,
+                      public: (document.getElementById('displaytrue0') || {}).checked === true,
+                      images: document.querySelectorAll('[class*="imageBlock_"] img').length,
+                      file_area: box ? box.innerText.replace(/\\s+/g, ' ').trim().slice(0, 200) : ''};
+            }"""
+        )
+        info["id"] = str(item_id)
+        return info
+
     def create_digital_item(self, *, title: str, description: str, price: int, stock: int,
                             image_path: Path, file_path: Path, upload_name: str,
                             publish: bool = False, category: str = "") -> str:
