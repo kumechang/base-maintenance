@@ -30,7 +30,7 @@ def test_repo_products_file_matches_groups():
     prods = load_yahoo_products(str(root / "yahoo_products.csv"))
     assert {p.group for p in prods} - {FULL_GROUP} == groups
     full = [p for p in prods if p.is_full][0]
-    assert full.price == 42000 and full.base_item_id == "64555571"
+    assert full.base_item_id == "64555571" and full.image_only and full.price == 25000 and full.count == 69000
     new = [p for p in prods if not p.base_item_id]
     assert [p.group for p in new] == ["嗜好品"] and new[0].slug == "shikohin" and new[0].price is None
 

@@ -519,7 +519,7 @@ def cmd_yahoo_refresh(args) -> int:
         download(s3, bucket, obj, str(src))
         try:
             parts = split_groups(src, groups, Path(work) / "csv")
-            if any(t.is_full for t in todo):
+            if any(t.is_full and not t.image_only for t in todo):
                 # 全件データ: 全グループをまとめて、1店舗 = 1行にする(複数のグループに出る店舗は1行。カテゴリーは「 | 」でつなぐ)
                 full = split_groups(src, {n: FULL_GROUP for n in groups}, Path(work) / "csv_full").get(FULL_GROUP)
                 if full:
@@ -530,6 +530,8 @@ def cmd_yahoo_refresh(args) -> int:
             print(f"エラー: {e}")
             return 2
         src.unlink()  # 大きな元ファイルは不要になったので消す
+        if any(t.is_full and t.image_only for t in todo):  # 画像だけ差し替える全件データ: 画像の「対象カテゴリー」用に商品名の一覧だけ作る
+            parts[FULL_GROUP] = {"stores": 0, "subcategories": sorted((g for g in parts if g != FULL_GROUP), key=lambda g: -parts[g]["stores"])}
         plans = []
         specs = []
         for t in todo:
@@ -538,11 +540,14 @@ def cmd_yahoo_refresh(args) -> int:
                 errors.append(f"{t.group}: データに該当する店舗がありません")
                 print(f"FAIL  {t.group}: データに該当する店舗がありません")
                 continue
-            upload_name = f"{t.file_stem}_{date8}.zip"
-            zip_path = Path(work) / "zip" / upload_name
-            zip_path.parent.mkdir(exist_ok=True)
-            make_zip(part["path"], zip_path, f"{t.file_stem}_{date8}.csv")
-            n = approx_count(part["stores"])
+            if t.image_only:
+                upload_name, zip_path, n = "", None, t.count
+            else:
+                upload_name = f"{t.file_stem}_{date8}.zip"
+                zip_path = Path(work) / "zip" / upload_name
+                zip_path.parent.mkdir(exist_ok=True)
+                make_zip(part["path"], zip_path, f"{t.file_stem}_{date8}.csv")
+                n = approx_count(part["stores"])
             price = t.price if t.price is not None else compute_price(n)
             if price < 100:
                 errors.append(f"{t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
@@ -583,6 +588,19 @@ def cmd_yahoo_refresh(args) -> int:
                 for t, part, zip_path, upload_name, n, price in plans:
                     try:
                         image = out_dir / "images" / f"{t.key}.png"
+                        if t.image_only:
+                            cur = client.read_item(t.base_item_id)
+                            if "Yahoo" not in cur["title"] or str(cur["price"]).replace(",", "") != str(price):
+                                raise ProductError(f"商品 {t.base_item_id} の現在の価格 ¥{cur['price']} が設定(¥{price:,})と違います。画像の金額と食い違うため止めます: {cur['title']!r}")
+                            print(f"{'DRY  ' if args.dry_run else 'PLAN '} {t.group}(商品 {t.base_item_id}): 商品画像だけ差し替え(データ・商品名・説明文・価格は変更なし)/ 約{n:,}件 / ¥{price:,} / "
+                                  f"対象カテゴリー {len(part['subcategories'])} 種")
+                            if args.dry_run:
+                                continue
+                            client.update_item(t.base_item_id, description=cur["description"], title=cur["title"], image_path=image)
+                            state.mark_done(t.base_item_id, obj)
+                            print(f"OK    {t.group}(商品 {t.base_item_id}): 商品画像を差し替えました")
+                            pause(2)
+                            continue
                         size = f"ファイル {upload_name}({zip_path.stat().st_size:,} bytes)"
                         if not t.base_item_id:
                             info = news[t.group]

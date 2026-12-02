@@ -219,6 +219,8 @@ class YahooProduct:
     theme: str
     price: int | None  # None = 件数×0.7円(100円単位で切り捨て)。数字なら固定の価格
     slug: str = ""  # 新規登録する商品のサンプルのファイル名に使う英数字(sample_<slug>.csv)
+    image_only: bool = False  # True なら商品画像だけ差し替える(データ・商品名・説明文・価格は触らない)。画像には count と price をそのまま載せる
+    count: int | None = None  # image_only のとき、画像に載せる件数(現在の商品名の「約N件」と同じ数)
 
     @property
     def is_full(self) -> bool:
@@ -256,8 +258,12 @@ def load_yahoo_products(path: str) -> list[YahooProduct]:
         theme = rec.get("theme") or DEFAULT_THEME
         if theme not in THEMES:
             raise ProductError(f"{path} {n} 行目: theme は {sorted(THEMES)} のいずれか: {theme!r}")
+        image_only = rec.get("mode", "") == "image"
+        count = int(rec["count"].replace(",", "")) if rec.get("count", "").replace(",", "").isdigit() else None
+        if image_only and (not item_id or raw_price == "auto" or not count):
+            raise ProductError(f"{path} {n} 行目: mode=image の行には base_item_id・price(数字)・count(数字)が必要です")
         out.append(YahooProduct(group, item_id, rec.get("file_stem") or group, theme,
-                                None if raw_price == "auto" else int(raw_price), slug))
+                                None if raw_price == "auto" else int(raw_price), slug, image_only, count))
     return out
 
 
