@@ -1,0 +1,73 @@
+name: Yahoo カテゴリー別商品の差し替え(BASE)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true=確認のみ(BASE は読み取りだけ。商品画像を作って成果物に出す) / false=BASE の商品を差し替える"
+        type: boolean
+        default: true
+      item:
+        description: "(任意)この BASE 商品IDだけ処理する。最初の試しに使う"
+        required: false
+      force:
+        description: "true=反映済みの商品もやり直す"
+        type: boolean
+        default: false
+
+# 同時に2つ走らせない(BASE 管理画面の同時操作や状態ファイルの競合を防ぐ)
+concurrency:
+  group: base-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  yahoo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      STATE_KEY: ${{ vars.STATE_KEY }}
+      SESSION_KEY: ${{ vars.SESSION_KEY }}
+      MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+      - run: python -m playwright install --with-deps chromium
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+
+      # 店舗の情報(会社名・連絡先など)はログに出さない。出すのは件数・商品名・ファイル名だけ。
+      - name: 差し替え
+        run: |
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
+          if [ -n "$ITEM" ]; then ARGS+=(--item "$ITEM"); fi
+          if [ "$FORCE" = "true" ]; then ARGS+=(--force); fi
+          python -m base_sync yahoo-refresh "${ARGS[@]}"
+        env:
+          PYTHONPATH: src
+          DRY_RUN: ${{ inputs.dry_run }}
+          ITEM: ${{ inputs.item }}
+          FORCE: ${{ inputs.force }}
+
+      # 商品画像(販売ページに載る画像と同じもの)だけを成果物にする。店舗のデータ(CSV/ZIP)は含めない
+      - name: 商品画像を成果物に保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yahoo-images
+          path: yahoo_out/images/*.png
+          retention-days: 3
+          if-no-files-found: ignore
