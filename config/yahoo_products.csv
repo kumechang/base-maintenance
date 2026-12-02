@@ -2,7 +2,7 @@
 # グループごとのファイルを作って、これらの商品のデータ・商品画像・件数・価格・説明文を差し替えます。
 # group        : config/yahoo_groups.csv の group と一致するグループ名。「全件」だけは全グループをまとめた全件データ商品
 # base_item_id : BASE の商品ID。空欄なら新規に登録する商品(登録後は状態ファイルに商品IDを記録するので、ここにも書いておくと分かりやすい)
-# file_stem    : BASE に載せるファイル名の前半(実際は「<file_stem>_<取得日>.csv」)
+# file_stem    : BASE に載せるファイル名の前半(実際は「<file_stem>_<取得日>.zip」)
 # theme        : 商品画像の配色(images.THEMES のキー)。Yahoo は crimson
 # price        : auto = 件数×0.7円(100円単位で切り捨て) / 数字 = その金額で固定
 # mode         : image = 商品画像だけ差し替える(データ・商品名・説明文・価格は変更しない。count と price は今の商品と同じ値を書く)

@@ -473,7 +473,7 @@ def cmd_yahoo_refresh(args) -> int:
     from .images import ImageSpec, render_all
     from .products import ProductError, acquired_date, approx_count, compute_price, make_sample_csv, publish_sample, read_header, sample_url
     from .yahoo import (CATEGORY_NAME, FULL_GROUP, build_description, build_title, load_groups, load_yahoo_products,
-                        new_description, new_title, split_groups)
+                        make_zip, new_description, new_title, split_groups)
 
     s3, bucket, _rows, state = setup()
     try:
@@ -562,9 +562,11 @@ def cmd_yahoo_refresh(args) -> int:
             if t.image_only:
                 upload_name, file_path, n = "", None, t.count
             else:
-                # ZIP にせず CSV をそのままアップロードする(ファイル名は取得日つきで、差し替えが画面で確認できるようにする)
-                upload_name = f"{t.file_stem}_{date8}.csv"
-                file_path = part["path"]
+                # CSV(1店舗1行)を ZIP に1つ入れてアップロードする。ファイル名は取得日つきで、差し替えが画面で確認できるようにする
+                upload_name = f"{t.file_stem}_{date8}.zip"
+                file_path = Path(work) / "zip" / upload_name
+                file_path.parent.mkdir(exist_ok=True)
+                make_zip(part["path"], file_path, f"{t.file_stem}_{date8}.csv")
                 n = approx_count(part["stores"])
             price = t.price if t.price is not None else compute_price(n)
             if price < 100:
