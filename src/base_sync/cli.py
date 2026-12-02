@@ -555,7 +555,7 @@ def cmd_yahoo_refresh(args) -> int:
                 continue
             label = "全カテゴリ 全件" if t.is_full else f"{t.group} カテゴリ"
             specs.append(ImageSpec(f"{t.key}.png", "", label, "", f"約{n:,}件", price, "CSV", "modern",
-                                   CATEGORY_NAME, date_dot, t.theme, tuple(part["subcategories"])))
+                                   CATEGORY_NAME, "" if t.image_only else date_dot, t.theme, tuple(part["subcategories"])))
             plans.append((t, part, zip_path, upload_name, n, price))
         # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
         render_all(specs, out_dir / "images")
