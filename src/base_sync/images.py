@@ -53,6 +53,7 @@ class ImageSpec:
     source: str = ""  # modern 用: データ取得元(例: au)
     acquired: str = ""  # modern 用: データ取得日(例: 2026.12.01)。空なら表示しない
     theme: str = DEFAULT_THEME  # modern 用: 配色(THEMES のキー)
+    chips: tuple = ()  # modern 用: 商品に含まれるカテゴリーの名前の一覧。あると「対象カテゴリー」欄つきのレイアウトになる
 
 
 def load_specs(path: str) -> list[ImageSpec]:
@@ -136,6 +137,36 @@ def render_modern_html(s: ImageSpec) -> str:
     fmt = (s.kind if s.kind != "CSVデータ" else "CSV")
     t = THEMES[s.theme]
     ACC, RGB = t["accent"], t["rgb"]
+    compact = bool(s.chips)
+    src_px = 190 if compact else 300
+    compact_css = f"""
+.srcwrap{{top:112px;height:230px}}
+.source{{font-size:{src_px}px}}
+.name{{top:350px}}
+.acq{{top:362px}}
+.rule{{top:446px}}
+.chips{{position:absolute;left:98px;right:98px;top:470px;height:322px}}
+.chips .lab{{display:flex;align-items:center;gap:16px;font-size:25px}}
+.chips .lab:after{{content:"";flex:1;height:2px;background:rgba(255,255,255,.14)}}
+.chips .lab b{{color:{ACC};font-weight:700;letter-spacing:.04em}}
+.chipbox{{margin-top:14px;height:270px;overflow:hidden;line-height:1;font-size:27px}}
+.chip{{display:inline-block;margin:0 10px 10px 0;padding:.28em .8em;border-radius:999px;white-space:nowrap;
+  border:2px solid rgba({RGB},.5);background:rgba({RGB},.13);color:rgba(255,255,255,.95);font-weight:500}}
+.card{{top:818px;height:172px;padding:22px 34px;border-radius:26px}}
+.card.fmt{{width:380px;gap:24px}}
+.card.cnt{{left:528px}}
+.card.fmt svg{{width:48px;height:60px}}
+.lab{{font-size:23px}}
+.fmtv{{font-size:62px}}
+.fmt .txt{{gap:10px}}
+.cntv{{margin-top:8px}}
+.cntv .n{{font-size:84px}}.cntv .u,.cntv .p{{font-size:38px}}
+.price{{top:1018px}}
+.pv .y{{font-size:92px}}.pv .n{{font-size:176px}}""" if compact else ""
+    chips_html = ""
+    if compact:
+        chips_html = (f'<div class="chips"><div class="lab">対象カテゴリー<b>{len(s.chips)}種</b></div>'
+                      f'<div class="chipbox" id="chipbox">' + "".join(f'<span class="chip">{e(c)}</span>' for c in s.chips) + "</div></div>")
     return f"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{SIZE}px;height:{SIZE}px}}
@@ -184,6 +215,7 @@ body{{position:relative;overflow:hidden;color:#fff;
   font-family:"Liberation Sans",Arial,sans-serif;font-weight:800;line-height:1.05}}
 .pv .y{{font-size:120px}}
 .pv .n{{font-size:236px;letter-spacing:-.03em}}
+{compact_css}
 </style><body>
 <div class="grid"></div><div class="edge"></div>
 <div class="eyebrow"><i></i>DATA SOURCE</div>
@@ -192,6 +224,7 @@ body{{position:relative;overflow:hidden;color:#fff;
 <div class="name">{e(s.name)}</div>
 {f'<div class="acq"><span class="k">データ取得日</span><span class="v">{e(s.acquired)}</span></div>' if s.acquired else ''}
 <div class="rule"></div>
+{chips_html}
 <div class="card fmt">{file_icon(t["light"], ACC)}<div class="txt"><div class="lab">購入データ形式</div><div class="fmtv">{e(fmt)}</div></div></div>
 <div class="card cnt"><div class="lab">データ件数</div>
   <div class="cntv">{f'<span class="p">{e(pre)}</span>' if pre else ''}<span class="n">{e(num)}</span><span class="u">{e(unit)}</span></div></div>
@@ -201,8 +234,11 @@ body{{position:relative;overflow:hidden;color:#fff;
 // データ取得元の名前が長くても枠(1112px)に収まるよう、文字サイズを自動で縮める
 document.fonts.ready.then(() => {{
   const el = document.getElementById('src'), max = 1112;
-  let size = 300;
+  let size = {src_px};
   for (let i = 0; i < 6 && el.scrollWidth > max; i++) {{ size = Math.floor(size * max / el.scrollWidth) - 1; el.style.fontSize = size + 'px'; }}
+  // 対象カテゴリー欄: 枠(高さ)に収まるまで文字を小さくする
+  const box = document.getElementById('chipbox');
+  if (box) {{ let f = 27; while (box.scrollHeight > box.clientHeight && f > 12) {{ f -= 1; box.style.fontSize = f + 'px'; }} }}
   window.__ready = true;
 }});
 </script>
