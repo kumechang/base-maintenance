@@ -128,10 +128,10 @@ def cmd_plan(_args) -> int:
     return 1 if plan.never_synced_missing else 0
 
 
-def update_item_and_verify(client, item_id: str, i: dict, publish: bool | None) -> None:
-    """登録済みの商品を最新の内容(商品名・金額・説明文・カテゴリ・公開設定)に更新し、保存されたことを確認する。ファイルには触れない。"""
+def update_item_and_verify(client, item_id: str, i: dict, publish: bool | None, image_path: Path | None = None) -> None:
+    """登録済みの商品を最新の内容(商品名・金額・説明文・カテゴリ・公開設定・メイン画像)に更新し、保存されたことを確認する。ファイルには触れない。"""
     client.update_item(item_id, description=i["description"], category=i["category"],
-                       title=i["title"], price=i["price"], publish=publish)
+                       title=i["title"], price=i["price"], publish=publish, image_path=image_path)
     client.verify_item(item_id, title=i["title"], price=i["price"], upload_name=i["upload_name"],
                        description=i["description"], category=i["category"], public=publish)
 
@@ -157,35 +157,52 @@ def cmd_run(args) -> int:
     if plan.pending and args.dry_run:
         print("dry-run: BASE には何も変更しません")
     elif plan.pending:
-        try:
-            with base_session(s3) as client:
-                from .products import build_info, publish_sample
+        from .products import build_info, publish_sample
+        from .s3 import download
 
-                products = load_sync_products()
-                by_item = {row.base_item_id: (row, obj) for row, obj in plan.pending}
-                auto_publish = env("SYNC_PUBLISH", "1") != "0"  # 自動更新した商品は公開状態にする
-                sample_bucket, sample_region = sample_config()
+        products = load_sync_products()
+        auto_publish = env("SYNC_PUBLISH", "1") != "0"  # 自動更新した商品は公開状態にする
+        sample_bucket, sample_region = sample_config()
+        with tempfile.TemporaryDirectory(prefix="base-info-") as work:
+            # 商品名・金額・説明文・商品画像・サンプルを、新しい CSV から先に作る。画像の描画はブラウザを使うため、
+            # BASE にログインしたブラウザを開く前に済ませる(Playwright の同期APIは入れ子にできない)。
+            # サンプルの公開は BASE を触る前に済ませ、公開URLから取得できなければその商品は差し替えない(リンク切れの防止)。
+            infos: dict[str, dict] = {}
+            ready = []
+            for row, obj in plan.pending:
+                spec = products.get(row.s3_key)
+                if spec:
+                    try:
+                        src = Path(work) / row.base_item_id / "source.csv"
+                        src.parent.mkdir(parents=True, exist_ok=True)
+                        download(s3, bucket, obj, str(src))
+                        info = build_info(spec, src, obj, Path(work) / "out" / row.base_item_id, sample_bucket, sample_region)
+                        publish_sample(s3, sample_bucket, info["sample_name"], Path(info["sample_path"]), info["sample_url"])
+                        infos[row.base_item_id] = info
+                    except Exception as e:
+                        errors.append(f"商品 {row.base_item_id}: 商品情報の準備に失敗: {e}")
+                        print(f"FAIL  商品 {row.base_item_id}: 商品情報の準備に失敗: {e}")
+                        continue
+                ready.append((row, obj))
+            plan.pending = ready
 
-                def replace(item_id, path, name):
-                    row, obj = by_item[item_id]
-                    spec = products.get(row.s3_key)
-                    info = None
-                    if spec:  # 商品名・金額・説明文(取得日・件数・項目)・サンプルも新しい CSV に合わせる
-                        with tempfile.TemporaryDirectory(prefix="base-info-") as out:
-                            info = build_info(spec, Path(path), obj, Path(out), sample_bucket, sample_region, with_image=False)
-                            publish_sample(s3, sample_bucket, info["sample_name"], Path(info["sample_path"]), info["sample_url"])
-                    client.replace_file(item_id, path, name)
-                    if info:
-                        update_item_and_verify(client, item_id, info, True if auto_publish else None)
-                        print(f"OK    商品名・金額・説明文を更新しました(商品 {item_id}: {info['title']} / ¥{info['price']:,}"
-                              f"{' / 公開' if auto_publish else ''})")
-                    pause(2)  # 連続操作でBASE側に負荷をかけない
+            try:
+                with base_session(s3) as client:
+                    def replace(item_id, path, name):
+                        client.replace_file(item_id, path, name)
+                        info = infos.get(item_id)
+                        if info:
+                            update_item_and_verify(client, item_id, info, True if auto_publish else None,
+                                                   image_path=Path(info["image_path"]))
+                            print(f"OK    商品名・金額・説明文・商品画像を更新しました(商品 {item_id}: {info['title']} / "
+                                  f"¥{info['price']:,}{' / 公開' if auto_publish else ''})")
+                        pause(2)  # 連続操作でBASE側に負荷をかけない
 
-                errors += execute(s3, bucket, plan, state, replace)
-        except LoginError as e:
-            print(f"FAIL  {e}")
-            gh_summary(f"### BASE 差し替え失敗\n{e}")
-            return 1
+                    errors += execute(s3, bucket, plan, state, replace)
+            except LoginError as e:
+                print(f"FAIL  {e}")
+                gh_summary(f"### BASE 差し替え失敗\n{e}")
+                return 1
 
     gh_summary(
         f"### BASE 差し替え結果\n- 差し替え対象: {len(plan.pending)} / 最新: {len(plan.up_to_date)} / 失敗: {len(errors)}"
@@ -276,7 +293,7 @@ def cmd_register(args) -> int:
     if args.dry_run:
         for i in todo:
             if i.get("registered_item_id"):
-                print(f"DRY   更新予定(商品名・金額・説明文・カテゴリ{'・公開設定' if args.publish else ''}。ファイルは変更しない): "
+                print(f"DRY   更新予定(商品名・金額・説明文・カテゴリ・商品画像{'・公開設定' if args.publish else ''}。ファイルは変更しない): "
                       f"商品ID {i['registered_item_id']}")
             print(f"DRY   登録予定: {i['title']} / ¥{i['price']:,} / 在庫 {i['stock']} / "
                   f"{'公開' if args.publish else '非公開'} / カテゴリ {i['category'] or 'なし'} / ファイル {i['upload_name']}")
@@ -325,9 +342,10 @@ def cmd_register(args) -> int:
                         print(f"ADOPT 同名の商品が既にあるため新規登録せず、商品ID {item_id} を登録済みとして扱います")
                         # 商品名・金額・説明文・カテゴリを最新の内容に更新する(--publish のときは公開にする。ファイルは変更しない)
                         pub = True if args.publish else None
+                        img = Path(i["image_path"]) if i.get("registered_item_id") else None  # --update のときだけメイン画像も入れ替える
                         client.update_item(item_id, description=i["description"], category=i["category"],
-                                           title=i["title"], price=i["price"], publish=pub)
-                        print(f"OK    商品名・金額・説明文・カテゴリを更新しました(商品ID {item_id}{'・公開' if pub else ''})")
+                                           title=i["title"], price=i["price"], publish=pub, image_path=img)
+                        print(f"OK    商品名・金額・説明文・カテゴリ{'・商品画像' if img else ''}を更新しました(商品ID {item_id}{'・公開' if pub else ''})")
                     else:
                         item_id = client.create_digital_item(
                             title=i["title"], description=i["description"], price=i["price"], stock=i["stock"],
@@ -349,6 +367,22 @@ def cmd_register(args) -> int:
         print(f"FAIL  {e}")
         return 1
     return 1 if errors else 0
+
+
+def cmd_ls(args) -> int:
+    """S3 のキー一覧(キー・サイズ・更新日時だけ。中身は読まない)。商品の定義(config/products.csv)を書くときの確認用。"""
+    s3 = boto3.client("s3")
+    bucket = env("S3_BUCKET", required=True)
+    n = 0
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=args.prefix):
+        for o in page.get("Contents", []):
+            if o["Key"].endswith("/"):
+                continue
+            n += 1
+            if n <= args.limit:
+                print(f"{o['Key']}  {o['Size']:,} bytes  {o['LastModified']:%Y-%m-%d %H:%M} UTC")
+    print(f"{n} 件" + (f"(先頭 {args.limit} 件を表示)" if n > args.limit else ""))
+    return 0
 
 
 def cmd_sample(args) -> int:
@@ -399,6 +433,11 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--update", action="store_true", help="登録済みの商品も、説明文・カテゴリを最新の内容に更新する")
     rg.add_argument("--publish", action="store_true", help="公開状態で登録する(既定は非公開)")
     rg.set_defaults(func=cmd_register)
+    ls = sub.add_parser("ls", help="S3 のキー一覧を表示する(中身は読まない)")
+    ls.add_argument("--prefix", default="shops/")
+    ls.add_argument("--limit", type=int, default=200)
+    ls.set_defaults(func=cmd_ls)
+
     sm = sub.add_parser("sample", help="CSV の個人情報を伏せた見本(形式・列・先頭の行)を表示")
     sm.add_argument("--spec", default="config/products.csv")
     sm.add_argument("--rows", type=int, default=5)

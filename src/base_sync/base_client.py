@@ -293,10 +293,60 @@ class BaseClient:
             )
         return created[0]
 
+    # 商品画像(実画面で確認済み): 既存画像は `imageBlock_*` の中の <img> と削除ボタン `delete_*`、追加は input[type=file][accept^=image]。
+    # クラス名の後ろの文字列は BASE のビルドごとに変わるため、前方一致で指定する。
+    IMG_SELECTOR = '[class*="imageBlock_"] img'
+    IMG_BLOCK_SELECTOR = '[class*="imageBlock_"]'
+    IMG_DELETE_SELECTOR = '[class*="imageBlock_"] button[class*="delete_"]'
+    IMG_INPUT_SELECTOR = "input[type=file][accept^='image']"
+
+    def _image_names(self) -> list[str]:
+        return self.page.evaluate(
+            """(sel) => [...document.querySelectorAll(sel)].map(i => (i.getAttribute('src') || '').replace(/[?#].*$/, '').split('/').pop())""",
+            self.IMG_SELECTOR,
+        )
+
+    def _replace_main_image(self, image_path: Path) -> str:
+        """先頭(メイン)の商品画像を新しい画像に入れ替える(保存はしない)。差し替え前のメイン画像のファイル名を返す。
+
+        先に新しい画像のアップロードが画面上で完了するのを確かめてから、古い画像を消す。途中で失敗しても、画面を保存しなければ商品は変わらない。
+        """
+        p = self.page
+        before = self._image_names()
+        if not before:
+            raise BaseError("既存の商品画像が見つかりません(画面の作りが変わった可能性があります)。先に商品画像を登録してください")
+        inp = p.locator(self.IMG_INPUT_SELECTOR)
+        if inp.count() != 1:
+            raise BaseError(f"画像の入力欄が {inp.count()} 件あります(1件のはず)")
+        inp.set_input_files(str(image_path))
+        try:
+            p.wait_for_function(
+                """([sel, n]) => document.querySelectorAll(sel).length >= n""", arg=[self.IMG_SELECTOR, len(before) + 1], timeout=60_000
+            )
+        except PWTimeout:
+            raise BaseError("新しい商品画像のアップロードが画面に反映されませんでした") from None
+        p.wait_for_load_state("networkidle")
+        # 先頭の古い画像を削除する(新しい画像は末尾に追加されるので、削除後は新しい画像がメインになる)
+        first_block = p.locator(self.IMG_BLOCK_SELECTOR).first
+        first_block.hover()
+        first_block.locator('button[class*="delete_"]').first.click()
+        p.wait_for_timeout(600)
+        confirm = p.locator('[role=dialog] button:has-text("削除"), [class*="modal" i] button:has-text("削除")').locator("visible=true")
+        if confirm.count():
+            confirm.first.click()
+        try:
+            p.wait_for_function(
+                """([sel, n]) => document.querySelectorAll(sel).length <= n""", arg=[self.IMG_SELECTOR, len(before)], timeout=30_000
+            )
+        except PWTimeout:
+            raise BaseError("古い商品画像の削除が画面に反映されませんでした") from None
+        return before[0]
+
     def update_item(self, item_id: str, *, description: str, category: str = "", title: str | None = None,
-                    price: int | None = None, publish: bool | None = None) -> None:
-        """登録済みの商品の説明文・カテゴリを更新する。title / price / publish は指定したときだけ変更する
-        (publish=True で公開、False で非公開。None なら公開設定には触れない)。ファイルには触れない。"""
+                    price: int | None = None, publish: bool | None = None, image_path: Path | None = None) -> None:
+        """登録済みの商品の説明文・カテゴリを更新する。title / price / publish / image_path は指定したときだけ変更する
+        (publish=True で公開、False で非公開。None なら公開設定には触れない。image_path でメインの商品画像を入れ替える)。
+        ファイルには触れない。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
         p.wait_for_load_state("networkidle")
@@ -312,9 +362,17 @@ class BaseClient:
                 self._js_click("#displaytrue0" if publish else "#displayfalse1")
             if category:
                 self._check_category(category)
+            old_main = self._replace_main_image(image_path) if image_path else None
             p.get_by_role("button", name="変更を保存", exact=True).click()
             p.wait_for_load_state("networkidle")
             p.wait_for_timeout(2000)
+            if image_path:
+                # 開き直して、メイン画像が入れ替わっていること(古い画像のままではないこと)を確かめる
+                p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
+                p.wait_for_load_state("networkidle")
+                now = self._image_names()
+                if not now or now[0] == old_main:
+                    raise BaseError(f"商品 {item_id}: 保存後もメイン画像が入れ替わっていません(画像: {now})")
         except (PWTimeout, BaseError):
             self.dump(f"item-{item_id}-update-failed")
             raise
@@ -414,7 +472,7 @@ class BaseClient:
 
 
 # 画像入力欄まわりの部品(ボタン・画像・並べ替え用の要素など)を、値を出さずに一覧する(画像の差し替え処理の調整用)
-_IMAGE_AREA_JS = """() => {
+_IMAGE_AREA_JS = r"""() => {
   const inp = document.querySelector('input[type=file][accept^="image"]');
   const out = [];
   const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);

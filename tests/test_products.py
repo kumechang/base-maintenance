@@ -171,3 +171,17 @@ def test_publish_sample_verifies_public_url(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", forbidden)
     with pytest.raises(ProductError, match="公開URLから取得できません"):
         publish_sample(s3, "pub", "s.csv", f, "https://pub.s3/s.csv")
+
+
+def test_products_theme_column_and_validation(tmp_path):
+    import pytest
+    from base_sync.products import ProductError, load_products
+
+    f = tmp_path / "p.csv"
+    f.write_text("s3_key,source,name,format,slug,theme\nshops/ana/ana_latest.csv,ANA Mall,法人名簿全件データ,CSV,ana,ana\n"
+                 "shops/a/a_latest.csv,au,法人名簿,CSV,a,\n", encoding="utf-8")
+    ps = load_products(str(f))
+    assert [p.theme for p in ps] == ["ana", "orange"]
+    f.write_text("s3_key,source,name,theme\nk,s,n,pink\n", encoding="utf-8")
+    with pytest.raises(ProductError, match="theme"):
+        load_products(str(f))

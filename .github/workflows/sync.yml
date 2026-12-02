@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認"
+        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/)"
         type: choice
-        options: [sync, dry-run, inspect, keepalive]
+        options: [sync, dry-run, inspect, keepalive, ls]
         default: dry-run
       item:
         description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
@@ -77,6 +77,11 @@ jobs:
         if: env.MODE == 'inspect' || env.MODE == 'keepalive' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
         run: python -m playwright install --with-deps chromium
 
+      # 商品画像(件数・金額・取得日入り)を作り直すため、日本語フォントが必要
+      - name: 日本語フォントをインストール
+        if: env.MODE == 'sync' && steps.plan.outputs.pending != '0'
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+
       - name: 差し替え実行
         if: env.MODE == 'sync' && steps.plan.outputs.pending != '0'
         run: python -m base_sync run
@@ -88,6 +93,13 @@ jobs:
         run: python -m base_sync run --dry-run
         env:
           PYTHONPATH: src
+
+      - name: S3 のキー一覧(ls)
+        if: env.MODE == 'ls'
+        run: python -m base_sync ls --prefix "${LS_PREFIX:-shops/}"
+        env:
+          PYTHONPATH: src
+          LS_PREFIX: ${{ inputs.path }}
 
       - name: セッション確認(keepalive)
         if: env.MODE == 'keepalive'
