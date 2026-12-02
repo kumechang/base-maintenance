@@ -426,7 +426,7 @@ def cmd_analyze(args) -> int:
         local = Path(tmp) / "data.csv"
         download(s3, bucket, obj, str(local))
         print(f"s3://{bucket}/{obj.key} ({obj.size:,} bytes, {obj.last_modified:%Y-%m-%d %H:%M} UTC)")
-        for line in analyze_csv(local, focus=[c for c in (args.column or "").split(",")]):
+        for line in analyze_csv(local, focus=(args.column or "").split(","), unique=(args.unique or "").split(",")):
             print(line)
     return 0
 
@@ -487,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
 
     an = sub.add_parser("analyze", help="S3 の大きな CSV の構造を調べる(列名・行数・入力率・カテゴリ等の内訳)")
     an.add_argument("--key", required=True)
+    an.add_argument("--unique", default="", help="種類の数だけを数える列名(カンマ区切り。値は表示しない)")
     an.add_argument("--column", default="", help="詳しく調べる列名(カンマ区切り)。個人情報の列は指定しても出さない")
     an.set_defaults(func=cmd_analyze)
 

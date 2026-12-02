@@ -78,3 +78,17 @@ def test_analyze_focus_column_shows_details_but_never_sensitive_columns(tmp_path
     text = "\n".join(analyze_csv(f, max_distinct=50, focus=["カテゴリー", "電話番号"]))
     assert "値の種類 500" in text and "'>'=500" in text and "食品>サブ1=1" in text
     assert "03-1234" not in text  # 個人情報の列は focus に指定しても出さない
+
+
+def test_analyze_unique_and_first_level(tmp_path):
+    from base_sync.sample import analyze_csv
+
+    f = tmp_path / "y.csv"
+    rows = ["URL,会社名,カテゴリー"]
+    for i in range(30):
+        rows.append(f"https://s/{i % 10},会社{i % 10},{'食品/米' if i % 2 else '家電/冷蔵庫'}")
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    text = "\n".join(analyze_csv(f, focus=["カテゴリー"], unique=["URL", "会社名"]))
+    assert "[ユニーク] URL: 10 種類" in text and "[ユニーク] 会社名: 10 種類" in text
+    assert "第1階層) 2 種" in text and "食品=15" in text and "家電=15" in text
+    assert "https://s/1" not in text and "会社1" not in text
