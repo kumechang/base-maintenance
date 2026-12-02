@@ -504,8 +504,10 @@ def cmd_yahoo_refresh(args) -> int:
         print(f"エラー: S3 に見つかりません: {args.key}")
         return 2
     todo = [t for t in targets if args.force or not t.base_item_id or not state.is_current(t.base_item_id, obj)]
+    if args.zip_to_s3:  # BASE は触らず、ZIP を作って S3 に置くだけ(中身の確認用)
+        todo = [t for t in targets if not t.image_only]
     for t in targets:
-        if t not in todo:
+        if t not in todo and not args.zip_to_s3:
             print(f"SKIP  {t.group}(商品 {t.base_item_id}): 反映済み")
     if not todo:
         return 0
@@ -530,6 +532,23 @@ def cmd_yahoo_refresh(args) -> int:
             print(f"エラー: {e}")
             return 2
         src.unlink()  # 大きな元ファイルは不要になったので消す
+        if args.zip_to_s3:
+            from .yahoo import make_zip
+
+            prefix = args.zip_to_s3.strip("/")
+            for t in todo:
+                part = parts.get(t.group)
+                if not part:
+                    print(f"FAIL  {t.group}: データに該当する店舗がありません")
+                    errors.append(t.group)
+                    continue
+                name = f"{t.file_stem}_{date8}.zip"
+                zp = Path(work) / name
+                make_zip(part["path"], zp, f"{t.file_stem}_{date8}.csv")
+                key = f"{prefix}/{name}"
+                s3.put_object(Bucket=bucket, Key=key, Body=zp.read_bytes(), ContentType="application/zip")  # 公開設定にはしない
+                print(f"OK    {t.group}: s3://{bucket}/{key}(店舗 {part['stores']:,} / {zp.stat().st_size:,} bytes / 中身は {t.file_stem}_{date8}.csv 1つ)")
+            return 1 if errors else 0
         if any(t.is_full and t.image_only for t in todo):  # 画像だけ差し替える全件データ: 画像の「対象カテゴリー」用に商品名の一覧だけ作る
             parts[FULL_GROUP] = {"stores": 0, "subcategories": sorted((g for g in parts if g != FULL_GROUP), key=lambda g: -parts[g]["stores"])}
         plans = []
@@ -720,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
     yr.add_argument("--item", help="この商品IDだけ処理する(最初の試し用)")
     yr.add_argument("--force", action="store_true", help="反映済みでもやり直す")
     yr.add_argument("--dry-run", action="store_true", help="BASE は読み取りのみ。差し替え内容の確認だけ行う")
+    yr.add_argument("--zip-to-s3", default="", metavar="PREFIX", help="BASE は触らず、ZIP を作って S3 のこの場所(非公開)に置くだけ。中身の確認用")
     yr.set_defaults(func=cmd_yahoo_refresh)
 
     ys = sub.add_parser("yahoo-stats", help="Yahoo の CSV をグループ(= BASE の商品)に分けたときの行数・店舗数を数える")

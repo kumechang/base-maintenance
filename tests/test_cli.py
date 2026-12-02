@@ -280,3 +280,20 @@ def test_yahoo_refresh_creates_new_product_and_remembers_it(monkeypatch, tmp_pat
     # 強制再実行: 商品ID 777 を更新する(新規登録しない)
     assert cli.main(argv + ["--force", "--item", "嗜好品"]) == 0
     assert not [c for c in calls if c[0] == "create"] and [c[0] for c in calls if c[1] == "777"] == ["replace", "update", "verify"]
+
+
+def test_yahoo_refresh_zip_to_s3_uploads_only_zip_and_touches_nothing_else(monkeypatch, tmp_path, capsys):
+    import io
+    import zipfile
+
+    s3, calls, argv, _, published = _yahoo_env(monkeypatch, tmp_path)
+    assert cli.main(argv + ["--zip-to-s3", "exports/yahoo/", "--item", "999"]) == 0
+    keys = [k for k in s3.objs if k.startswith("exports/yahoo/")]
+    assert len(keys) == 1 and keys[0].startswith("exports/yahoo/ファッション_") and keys[0].endswith(".zip")
+    z = zipfile.ZipFile(io.BytesIO(s3.objs[keys[0]][0]))
+    names = z.namelist()
+    assert len(names) == 1 and names[0].endswith(".csv")
+    assert len(z.read(names[0]).decode("utf-8-sig").splitlines()) == 301  # ヘッダー + 300店舗(1店舗1行)
+    out = capsys.readouterr().out
+    assert calls == [] and published == [] and ".base-sync/state.json" not in s3.objs  # BASE も状態ファイルも触らない
+    assert "会社1" not in out and "03-0000" not in out
