@@ -170,24 +170,44 @@ def _yahoo_env(monkeypatch, tmp_path):
         rows.append(f"https://s/{i},会社{i},〒1,住所,代表,店{i},テン,責任,03-0000-{i:04d},a{i}@x.jp,{cat}")
         if i % 3 == 0:
             rows.append(f"https://s/{i},会社{i},〒1,住所,代表,店{i},テン,責任,03-0000-{i:04d},a{i}@x.jp,レディースファッション/服")
+    for i in range(1000, 1900):  # 嗜好品: 第2階層で割り当てる「お酒」と、第1階層の「アルコール用品」。水は食品
+        cat = ["ドリンク、水、お酒/お酒/日本酒", "アルコール用品/グラス", "ドリンク、水、お酒/水/ミネラルウォーター"][i % 3]
+        rows.append(f"https://s/{i},会社{i},〒1,住所,代表,店{i},テン,責任,03-0000-{i:04d},a{i}@x.jp,{cat}")
     s3.put("shops/yahoo/yahoo_latest.csv", ("﻿" + "\r\n".join(rows) + "\r\n").encode("utf-8"))
     groups = tmp_path / "g.csv"
-    groups.write_text("name,group\nメンズファッション,ファッション\n腕時計、アクセサリー,ファッション\nレディースファッション,ファッション\n", encoding="utf-8")
+    groups.write_text("name,group\nメンズファッション,ファッション\n腕時計、アクセサリー,ファッション\nレディースファッション,ファッション\n"
+                      "ドリンク、水、お酒,食品\nドリンク、水、お酒/お酒,嗜好品\nアルコール用品,嗜好品\n", encoding="utf-8")
     prods = tmp_path / "p.csv"
-    prods.write_text("group,base_item_id,file_stem,theme,price\nファッション,999,ファッション,crimson,5000\n", encoding="utf-8")
+    prods.write_text("group,base_item_id,file_stem,theme,price,slug\nファッション,999,ファッション,crimson,auto,\n"
+                     "嗜好品,,嗜好品,crimson,auto,shikohin\n全件,888,全件データ,crimson,42000,\n", encoding="utf-8")
     mapping = tmp_path / "m.csv"; mapping.write_text("s3_key,base_item_id,upload_name\n", encoding="utf-8")
     monkeypatch.setattr(cli.boto3, "client", lambda *_: s3)
     monkeypatch.setenv("S3_BUCKET", "b"); monkeypatch.setenv("MAPPING_SOURCE", str(mapping))
     calls = []
+    published = []
+    monkeypatch.setattr("base_sync.products.publish_sample", lambda s3_, bucket_, name, path, url: published.append((name, Path(path).read_text(encoding="utf-8-sig"), url)))
 
     class FakeClient:
         price = "5000"
 
         def read_item(self, item_id):
+            if item_id == "888":
+                return {"id": item_id, "title": "Yahoo!ショッピング法人名簿全件データ(CSVデータ/約69000件)", "price": "25000",
+                        "categories": ["Yahoo!ショッピング"],
+                        "description": "Yahoo!ショッピングのすべての出品企業のリストです。約69000件のデータが入っているCSVファイルです。\n\n\n■サンプルデータ\nhttps://x/sample_all.csv\n\n\n■商品送付方法\n商品購入後"}
             return {"id": item_id, "title": "Yahoo!ショッピング　ファッションカテゴリ法人名簿データ(CSVデータ/約5600件)", "price": self.price,
                     "categories": ["Yahoo!ショッピング"],
                     "description": "Yahoo!ショッピング「ファッション」カテゴリに出品している企業のリストです。約5600件のデータが入っているCSVファイルです。\n\n\n"
                                    "■サンプルデータ\nhttps://x/sample.csv\n\n\n■データに含まれるサブカテゴリー\nメンズファッション\n\n■商品送付方法\n商品購入後"}
+
+        def find_items_by_title(self, title):
+            return []
+
+        def create_digital_item(self, **kw):
+            import zipfile
+            assert zipfile.is_zipfile(kw["file_path"]) and Path(kw["image_path"]).exists() and kw["publish"] is True
+            calls.append(("create", kw["title"], kw["price"], kw["stock"], kw["category"], kw["description"], kw["upload_name"]))
+            return "777"
 
         def replace_file(self, item_id, path, name):
             import zipfile
@@ -195,8 +215,8 @@ def _yahoo_env(monkeypatch, tmp_path):
             calls.append(("replace", item_id, name, Path(path).stat().st_size))
 
         def update_item(self, item_id, **kw):
-            assert Path(kw["image_path"]).exists() and "price" not in kw or kw.get("price") is None
-            calls.append(("update", item_id, kw["title"], kw["description"]))
+            assert Path(kw["image_path"]).exists()
+            calls.append(("update", item_id, kw["title"], kw["description"], kw["price"]))
 
         def verify_item(self, item_id, **kw):
             calls.append(("verify", item_id, kw["upload_name"], kw["price"]))
@@ -208,33 +228,57 @@ def _yahoo_env(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "base_session", fake_session)
     monkeypatch.setattr(cli, "pause", lambda *_: None)
     argv = ["yahoo-refresh", "--groups", str(groups), "--products", str(prods), "--out", str(tmp_path / "out")]
-    return s3, calls, argv, FakeClient
+    return s3, calls, argv, FakeClient, published
 
 
 def test_yahoo_refresh_dry_run_changes_nothing(monkeypatch, tmp_path, capsys):
-    s3, calls, argv, _ = _yahoo_env(monkeypatch, tmp_path)
+    s3, calls, argv, _, published = _yahoo_env(monkeypatch, tmp_path)
     assert cli.main(argv + ["--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert calls == [] and ".base-sync/state.json" not in s3.objs
-    assert "約300件" in out and "ファッション_20" in out and "変更なし" in out
-    assert (tmp_path / "out" / "images" / "999.png").exists()
+    assert calls == [] and published == [] and ".base-sync/state.json" not in s3.objs
+    assert "約300件" in out and "ファッション_20" in out and "¥5000 → ¥200" in out  # 300件 → 210円 → 200円
+    assert "新規登録" in out and "嗜好品" in out and "sample_shikohin.csv" in out  # 新商品は説明文まで出す
+    assert "全件(商品 888)" in out and "¥25000 → ¥42,000" in out
+    assert (tmp_path / "out" / "images" / "999.png").exists() and (tmp_path / "out" / "images" / "new_shikohin.png").exists()
     assert "会社1" not in out and "03-0000" not in out  # 店舗の情報はログに出さない
 
 
-def test_yahoo_refresh_replaces_data_image_title_and_description_then_skips(monkeypatch, tmp_path, capsys):
-    s3, calls, argv, _ = _yahoo_env(monkeypatch, tmp_path)
+def test_yahoo_refresh_replaces_data_image_title_price_and_description_then_skips(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, _, published = _yahoo_env(monkeypatch, tmp_path)
     assert cli.main(argv) == 0
-    assert [c[0] for c in calls] == ["replace", "update", "verify"]
-    assert calls[0][2].startswith("ファッション_") and calls[0][2].endswith(".zip")
-    assert "約300件" in calls[1][2] and "約300件のデータ" in calls[1][3] and "データ取得日" in calls[1][3]
-    assert "https://x/sample.csv" in calls[1][3] and "メンズファッション、腕時計、アクセサリー" in calls[1][3].replace("レディースファッション、", "")
-    assert calls[2][3] == 5000 and ".base-sync/state.json" in s3.objs
+    upd = {c[1]: c for c in calls if c[0] == "update"}
+    assert [c[0] for c in calls if c[1] == "999"] == ["replace", "update", "verify"]
+    rep = [c for c in calls if c[0] == "replace" and c[1] == "999"][0]
+    assert rep[2].startswith("ファッション_") and rep[2].endswith(".zip")
+    assert "約300件" in upd["999"][2] and "約300件のデータ" in upd["999"][3] and "データ取得日" in upd["999"][3]
+    assert "https://x/sample.csv" in upd["999"][3] and "メンズファッション、腕時計、アクセサリー" in upd["999"][3].replace("レディースファッション、", "")
+    assert upd["999"][4] == 200  # 300件 × 0.7 = 210円 → 100円単位で切り捨て
+    assert ".base-sync/state.json" in s3.objs
+
+
+def test_yahoo_refresh_full_data_uses_fixed_price_and_unique_stores(monkeypatch, tmp_path):
+    s3, calls, argv, _, _ = _yahoo_env(monkeypatch, tmp_path)
+    assert cli.main(argv) == 0
+    upd = [c for c in calls if c[0] == "update" and c[1] == "888"][0]
+    assert upd[4] == 42000
+    assert "約1200件" in upd[2] and "約1200件のデータ" in upd[3]  # ファッション300店 + 嗜好品600店 + 食品(水)300店。1店舗は1行
+    assert [c for c in calls if c[0] == "verify" and c[1] == "888"][0][3] == 42000
+
+
+def test_yahoo_refresh_creates_new_product_and_remembers_it(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, _, published = _yahoo_env(monkeypatch, tmp_path)
+    assert cli.main(argv) == 0
+    new = [c for c in calls if c[0] == "create"][0]
+    assert new[1].startswith("Yahoo!ショッピング　嗜好品カテゴリ法人名簿データ(CSVデータ/約") and new[2] == 400 and new[3] == 99  # 600店舗 → 約600件 × 0.7 = 420円 → 400円
+    assert new[4] == "Yahoo!ショッピング" and "https://listshop-sample.s3.ap-northeast-1.amazonaws.com/sample_shikohin.csv" in new[5]
+    assert "日本酒" not in new[5] and "お酒、アルコール用品" in new[5].replace("アルコール用品、お酒", "お酒、アルコール用品")
+    assert len(published) == 1 and published[0][0] == "sample_shikohin.csv" and len(published[0][1].splitlines()) == 6  # ヘッダー+5件
+    import json
+    state = json.loads(s3.objs[".base-sync/state.json"][0].decode("utf-8"))
+    assert state["registered"]["yahoo:嗜好品"]["base_item_id"] == "777"
+    # 2回目: 登録済みの商品IDで扱われ、新規登録はしない(反映済みなのでスキップ)
     calls.clear()
-    assert cli.main(argv) == 0 and calls == [] and "反映済み" in capsys.readouterr().out  # 2回目はスキップ
-
-
-def test_yahoo_refresh_stops_when_price_differs(monkeypatch, tmp_path, capsys):
-    s3, calls, argv, Fake = _yahoo_env(monkeypatch, tmp_path)
-    Fake.price = "6000"
-    assert cli.main(argv) == 1
-    assert calls == [] and "価格" in capsys.readouterr().out
+    assert cli.main(argv) == 0 and calls == [] and "反映済み" in capsys.readouterr().out
+    # 強制再実行: 商品ID 777 を更新する(新規登録しない)
+    assert cli.main(argv + ["--force", "--item", "嗜好品"]) == 0
+    assert not [c for c in calls if c[0] == "create"] and [c[0] for c in calls if c[1] == "777"] == ["replace", "update", "verify"]

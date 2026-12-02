@@ -15,9 +15,57 @@ def test_load_groups_and_stats(tmp_path):
     assert st["stores"] == {"ファッション": 1, "食品": 1} and st["unmapped"] == {"未知": 1}
 
 
-def test_repo_groups_file_is_valid_and_has_22_groups():
+def test_repo_groups_file_is_valid_and_has_23_groups():
     groups = load_groups(str(Path(__file__).parent.parent / "config" / "yahoo_groups.csv"))
-    assert len(set(groups.values())) == 22 and len(groups) >= 340
+    assert len(set(groups.values())) == 23 and len(groups) >= 340
+    assert groups["アルコール用品"] == groups["喫煙具、ライター"] == "嗜好品"
+    assert groups["業務用エアコン"] == "家電" and groups["ゲーム"] == "ゲーム、おもちゃ"
+
+
+def test_repo_products_file_matches_groups():
+    from base_sync.yahoo import FULL_GROUP, load_yahoo_products
+
+    root = Path(__file__).parent.parent / "config"
+    groups = set(load_groups(str(root / "yahoo_groups.csv")).values())
+    prods = load_yahoo_products(str(root / "yahoo_products.csv"))
+    assert {p.group for p in prods} - {FULL_GROUP} == groups
+    full = [p for p in prods if p.is_full][0]
+    assert full.price == 42000 and full.base_item_id == "64555571"
+    new = [p for p in prods if not p.base_item_id]
+    assert [p.group for p in new] == ["嗜好品"] and new[0].slug == "shikohin" and new[0].price is None
+
+
+def test_group_of_prefers_second_level_key():
+    from base_sync.yahoo import group_of, sub_name
+
+    g = {"ドリンク、水、お酒": "食品", "ドリンク、水、お酒/お酒": "嗜好品", "アルコール用品": "嗜好品"}
+    assert group_of("ドリンク、水、お酒/お酒/日本酒", g) == "嗜好品" and sub_name("ドリンク、水、お酒/お酒/日本酒", g) == "お酒"
+    assert group_of("ドリンク、水、お酒/水", g) == "食品" and sub_name("ドリンク、水、お酒/水", g) == "ドリンク、水、お酒"
+    assert group_of("アルコール用品/グラス", g) == "嗜好品" and group_of("未知/x", g) is None
+
+
+def test_detail_stats_counts_second_level_without_store_info(tmp_path):
+    from base_sync.yahoo import detail_stats
+
+    f = tmp_path / "y.csv"
+    f.write_text("URL,カテゴリー\nhttps://a,A/x/1\nhttps://a,A/x/2\nhttps://b,A/y\nhttps://c,B/z\n", encoding="utf-8")
+    d = detail_stats(f, ["A"])
+    assert d == {"A": {"x": [2, {"https://a"}], "y": [1, {"https://b"}]}}
+
+
+def test_load_yahoo_products_validates(tmp_path):
+    import pytest
+
+    from base_sync.products import ProductError
+    from base_sync.yahoo import load_yahoo_products
+
+    p = tmp_path / "p.csv"
+    p.write_text("group,base_item_id,file_stem,theme,price,slug\nX,,X,crimson,auto,\n", encoding="utf-8")
+    with pytest.raises(ProductError, match="slug"):
+        load_yahoo_products(str(p))
+    p.write_text("group,base_item_id,file_stem,theme,price,slug\nX,12,X,crimson,abc,\n", encoding="utf-8")
+    with pytest.raises(ProductError, match="price"):
+        load_yahoo_products(str(p))
 
 
 def test_split_groups_dedupes_by_store_and_joins_first_levels(tmp_path):

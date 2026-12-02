@@ -34,6 +34,48 @@ def first_level(category: str) -> str:
     return category.split("/", 1)[0].strip()
 
 
+def group_of(category: str, groups: dict[str, str]) -> str | None:
+    """カテゴリー(「第1階層/第2階層/…」)が入るグループ名。対応表に「第1階層/第2階層」の形の行があれば、それを優先する。"""
+    parts = [p.strip() for p in category.split("/")]
+    if len(parts) >= 2:
+        g = groups.get(parts[0] + "/" + parts[1])
+        if g is not None:
+            return g
+    return groups.get(parts[0])
+
+
+def sub_name(category: str, groups: dict[str, str]) -> str:
+    """グループの中で「サブカテゴリー」として数える名前。第1階層で割り当てたものは第1階層、「第1/第2」で割り当てたものは第2階層。"""
+    parts = [p.strip() for p in category.split("/")]
+    if len(parts) >= 2 and (parts[0] + "/" + parts[1]) in groups:
+        return parts[1]
+    return parts[0]
+
+
+def detail_stats(path: Path, names: list[str]) -> dict[str, dict[str, list]]:
+    """指定した第1階層の中の、第2階層ごとの行数・店舗数(店舗の情報は出さない)。名前 → {第2階層: [行数, 店舗URLの集合]}。"""
+    enc = _detect_encoding(path)
+    out: dict[str, dict[str, list]] = {n: {} for n in names}
+    with open(path, encoding=enc, newline="") as f:
+        reader = csv.reader(f)
+        header = [c.strip() for c in next(reader, [])]
+        try:
+            ci, ui = header.index(CATEGORY_COL), header.index(STORE_COL)
+        except ValueError:
+            raise ProductError(f"列 {CATEGORY_COL!r} / {STORE_COL!r} が見つかりません: {header}") from None
+        for row in reader:
+            if len(row) <= max(ci, ui):
+                continue
+            parts = [p.strip() for p in row[ci].split("/")]
+            if parts[0] not in out:
+                continue
+            second = parts[1] if len(parts) > 1 else "(なし)"
+            ent = out[parts[0]].setdefault(second, [0, set()])
+            ent[0] += 1
+            ent[1].add(row[ui].strip())
+    return out
+
+
 def group_stats(path: Path, groups: dict[str, str]) -> dict:
     """グループごとの行数・店舗数(URL の種類)と、どのグループにも割り当たっていない第1階層を数える(値は店舗の情報を出さない)。"""
     enc = _detect_encoding(path)
@@ -53,7 +95,7 @@ def group_stats(path: Path, groups: dict[str, str]) -> dict:
                 continue
             total += 1
             name = first_level(row[ci])
-            g = groups.get(name)
+            g = group_of(row[ci], groups)
             if g is None:
                 unmapped[name] = unmapped.get(name, 0) + 1
                 continue
@@ -92,8 +134,8 @@ def split_groups(src: Path, groups: dict[str, str], out_dir: Path) -> dict[str, 
         for row in reader:
             if len(row) <= max(ci, ui) or not any(c.strip() for c in row):
                 continue
-            name = first_level(row[ci])
-            g = groups.get(name)
+            name = sub_name(row[ci], groups)
+            g = group_of(row[ci], groups)
             if g is None:
                 raise ProductError(f"対応表にないカテゴリーがあります: {name!r}(config/yahoo_groups.csv に追加してください)")
             url = row[ui].strip()
@@ -165,13 +207,27 @@ def new_description(old: str, n: int, acquired: str, subcategories: list[str]) -
 from dataclasses import dataclass  # noqa: E402
 
 
+FULL_GROUP = "全件"  # config/yahoo_products.csv の group がこれの行は、全グループをまとめた「全件データ」商品
+CATEGORY_NAME = "Yahoo!ショッピング"  # BASE の商品カテゴリ名
+
+
 @dataclass(frozen=True)
 class YahooProduct:
     group: str
-    base_item_id: str
+    base_item_id: str  # 空欄なら新規に登録する商品(登録後は状態ファイルに商品IDを記録する)
     file_stem: str
     theme: str
-    price: int  # 現在の BASE の価格(変更しない)
+    price: int | None  # None = 件数×0.7円(100円単位で切り捨て)。数字なら固定の価格
+    slug: str = ""  # 新規登録する商品のサンプルのファイル名に使う英数字(sample_<slug>.csv)
+
+    @property
+    def is_full(self) -> bool:
+        return self.group == FULL_GROUP
+
+    @property
+    def key(self) -> str:
+        """画像のファイル名などに使う識別子。"""
+        return self.base_item_id or f"new_{self.slug or self.group}"
 
 
 def load_yahoo_products(path: str) -> list[YahooProduct]:
@@ -183,16 +239,41 @@ def load_yahoo_products(path: str) -> list[YahooProduct]:
     seen: set[str] = set()
     for n, rec in enumerate(csv.DictReader(lines), start=2):
         rec = {(k or "").strip(): (v or "").strip() for k, v in rec.items()}
-        try:
-            item_id, price = rec["base_item_id"], int(rec["price"].replace(",", ""))
-            group = rec["group"]
-        except (KeyError, ValueError):
-            raise ProductError(f"{path} {n} 行目: group, base_item_id, price は必須です(price は数字)") from None
-        if not item_id.isdigit() or item_id in seen:
-            raise ProductError(f"{path} {n} 行目: base_item_id が不正か重複しています: {item_id!r}")
-        seen.add(item_id)
+        group = rec.get("group", "")
+        item_id = rec.get("base_item_id", "")
+        raw_price = rec.get("price", "").replace(",", "")
+        slug = rec.get("slug", "")
+        if not group or not (raw_price == "auto" or raw_price.isdigit()):
+            raise ProductError(f"{path} {n} 行目: group と price(数字、または auto)は必須です")
+        if item_id and not item_id.isdigit():
+            raise ProductError(f"{path} {n} 行目: base_item_id は数字か空欄です: {item_id!r}")
+        if not item_id and not re.fullmatch(r"[a-z0-9_]+", slug):
+            raise ProductError(f"{path} {n} 行目: 新規登録する商品({group})には slug(英小文字・数字・_)が必要です")
+        key = item_id or f"slug:{slug}"
+        if key in seen or any(g.group == group for g in out):
+            raise ProductError(f"{path} {n} 行目: 商品ID・グループが重複しています: {group!r}")
+        seen.add(key)
         theme = rec.get("theme") or DEFAULT_THEME
         if theme not in THEMES:
             raise ProductError(f"{path} {n} 行目: theme は {sorted(THEMES)} のいずれか: {theme!r}")
-        out.append(YahooProduct(group, item_id, rec.get("file_stem") or group, theme, price))
+        out.append(YahooProduct(group, item_id, rec.get("file_stem") or group, theme,
+                                None if raw_price == "auto" else int(raw_price), slug))
     return out
+
+
+# ---- 新しく登録する商品の商品名・説明文(既存の Yahoo の商品と同じ書式) ----
+def build_title(group: str, n: int) -> str:
+    return f"Yahoo!ショッピング　{group}カテゴリ法人名簿データ(CSVデータ/約{n}件)"
+
+
+def build_description(group: str, n: int, acquired: str, columns: list[str], subcategories: list[str], sample_link: str) -> str:
+    cols = "\n".join(columns)
+    return (
+        f"Yahoo!ショッピング「{group}」カテゴリに出品している企業のリストです。約{n}件のデータが入っているCSVファイルです。\n"
+        f"（データ取得日 {acquired}）\n\n\n"
+        f"■データに含まれている項目\n{cols}\n\n\n"
+        f"■サンプルデータ\nサンプルデータはこちらをクリックしてください。\n{sample_link}\n\n\n"
+        f"■データに含まれるサブカテゴリー\n{'、'.join(subcategories)}\n\n\n"
+        f"■商品送付方法\n商品購入後、データをダウンロードいただけます。\n\n"
+        f"※データはすべてインターネットに公開されているものを弊社が独自に集めたものです。そのため違法性はありません。"
+    )

@@ -433,7 +433,8 @@ def cmd_analyze(args) -> int:
 
 def cmd_yahoo_stats(args) -> int:
     """Yahoo の CSV を config/yahoo_groups.csv のグループ(= BASE の商品)に分けたときの、行数と店舗数を数える(読み取りのみ)。"""
-    from .yahoo import group_stats, load_groups
+    from .products import approx_count, compute_price
+    from .yahoo import detail_stats, group_stats, load_groups
 
     groups = load_groups(args.groups)
     s3 = boto3.client("s3")
@@ -446,22 +447,33 @@ def cmd_yahoo_stats(args) -> int:
         local = Path(tmp) / "data.csv"
         download(s3, bucket, obj, str(local))
         st = group_stats(local, groups)
+        detail = detail_stats(local, [x.strip() for x in args.detail.split(",") if x.strip()]) if args.detail else {}
     print(f"s3://{bucket}/{obj.key} / 全 {st['total']:,} 行 / グループ {len(set(groups.values()))} / 第1階層 {len(groups)} 種")
     for g in sorted(st["rows"], key=lambda k: -st["rows"][k]):
-        print(f"  {g}: 行数 {st['rows'][g]:,} / 店舗数 {st['stores'][g]:,}")
+        n = approx_count(st["stores"][g])
+        print(f"  {g}: 行数 {st['rows'][g]:,} / 店舗数 {st['stores'][g]:,} / 約{n:,}件 → ¥{compute_price(n):,}")
+    for name, seconds in detail.items():
+        print(f"[{name}] の第2階層(行数 / 店舗数):")
+        for sec, (rows, urls) in sorted(seconds.items(), key=lambda kv: -kv[1][0]):
+            print(f"    {sec}: {rows:,} / {len(urls):,}")
     um = st["unmapped"]
     print(f"どのグループにも入らない行: {sum(um.values()):,} 行 / {len(um)} 種" + (": " + " / ".join(f"{k}={v:,}" for k, v in sorted(um.items(), key=lambda kv: -kv[1])[:40]) if um else ""))
     return 0
 
 
 def cmd_yahoo_refresh(args) -> int:
-    """Yahoo!ショッピングのカテゴリー別の既存商品(config/yahoo_products.csv)のデータ・商品画像・件数・説明文を、最新の Yahoo の CSV で差し替える。
+    """Yahoo!ショッピングのカテゴリー別の商品(config/yahoo_products.csv)のデータ・商品画像・件数・価格・説明文を、最新の Yahoo の CSV で差し替える。
 
-    価格は変更しない。件数・データ取得日・サブカテゴリー一覧は新しいデータから作り、それ以外の説明文(サンプルのリンク等)は既存のまま残す。
+    価格は件数×0.7円(100円単位で切り捨て)。price に数字を書いた商品(全件データ)はその金額のまま。
+    base_item_id が空欄の商品は新規に登録する(公開状態。登録後は状態ファイルに商品IDを記録する)。
+    件数・データ取得日・サブカテゴリー一覧は新しいデータから作り、それ以外の説明文(サンプルのリンク等)は既存のまま残す。
     """
+    import dataclasses
+
     from .images import ImageSpec, render_all
-    from .products import ProductError, acquired_date, approx_count
-    from .yahoo import load_groups, load_yahoo_products, make_zip, new_description, new_title, split_groups
+    from .products import ProductError, acquired_date, approx_count, compute_price, make_sample_csv, publish_sample, read_header, sample_url
+    from .yahoo import (CATEGORY_NAME, FULL_GROUP, build_description, build_title, load_groups, load_yahoo_products,
+                        make_zip, new_description, new_title, split_groups)
 
     s3, bucket, _rows, state = setup()
     try:
@@ -470,16 +482,28 @@ def cmd_yahoo_refresh(args) -> int:
     except ProductError as e:
         print(f"エラー: {e}")
         return 2
+    if FULL_GROUP in groups.values():
+        print(f"エラー: {FULL_GROUP!r} は全件データ用の予約名です。config/yahoo_groups.csv のグループ名に使えません")
+        return 2
+    # 新規登録する商品は、登録済みなら記録してある商品IDで更新する
+    resolved = []
+    for t in targets:
+        if not t.base_item_id:
+            done = state.registered.get(f"yahoo:{t.group}")
+            if done:
+                t = dataclasses.replace(t, base_item_id=str(done["base_item_id"]))
+        resolved.append(t)
+    targets = resolved
     if args.item:
-        targets = [t for t in targets if t.base_item_id == args.item]
+        targets = [t for t in targets if args.item in (t.base_item_id, t.group)]
         if not targets:
-            print(f"エラー: 商品ID {args.item} は {args.products} にありません")
+            print(f"エラー: {args.item} は {args.products} にありません(商品ID またはグループ名)")
             return 2
     obj = find_latest(s3, bucket, MappingRow(args.key, "0", PurePosixPath(args.key).name))
     if obj is None:
         print(f"エラー: S3 に見つかりません: {args.key}")
         return 2
-    todo = [t for t in targets if args.force or not state.is_current(t.base_item_id, obj)]
+    todo = [t for t in targets if args.force or not t.base_item_id or not state.is_current(t.base_item_id, obj)]
     for t in targets:
         if t not in todo:
             print(f"SKIP  {t.group}(商品 {t.base_item_id}): 反映済み")
@@ -489,11 +513,19 @@ def cmd_yahoo_refresh(args) -> int:
     date_dot, date8 = acquired.strftime("%Y.%m.%d"), acquired.strftime("%Y%m%d")
     errors: list[str] = []
     out_dir = Path(args.out)
+    sample_bucket, sample_region = sample_config()
     with tempfile.TemporaryDirectory(prefix="base-yahoo-") as work:
         src = Path(work) / "yahoo.csv"
         download(s3, bucket, obj, str(src))
         try:
             parts = split_groups(src, groups, Path(work) / "csv")
+            if any(t.is_full for t in todo):
+                # 全件データ: 全グループをまとめて、1店舗 = 1行にする(複数のグループに出る店舗は1行。カテゴリーは「 | 」でつなぐ)
+                full = split_groups(src, {n: FULL_GROUP for n in groups}, Path(work) / "csv_full").get(FULL_GROUP)
+                if full:
+                    parts[FULL_GROUP] = dict(full)
+                    # 全件データの「対象カテゴリー」は、商品(グループ)の名前を店舗数の多い順に並べたもの
+                    parts[FULL_GROUP]["subcategories"] = sorted((g for g in parts if g != FULL_GROUP), key=lambda g: -parts[g]["stores"])
         except ProductError as e:
             print(f"エラー: {e}")
             return 2
@@ -511,37 +543,90 @@ def cmd_yahoo_refresh(args) -> int:
             zip_path.parent.mkdir(exist_ok=True)
             make_zip(part["path"], zip_path, f"{t.file_stem}_{date8}.csv")
             n = approx_count(part["stores"])
-            specs.append(ImageSpec(f"{t.base_item_id}.png", "", f"{t.group} カテゴリ", "", f"約{n:,}件", t.price, "CSV", "modern",
-                                   "Yahoo!ショッピング", date_dot, t.theme, tuple(part["subcategories"])))
-            plans.append((t, part, zip_path, upload_name, n))
+            price = t.price if t.price is not None else compute_price(n)
+            if price < 100:
+                errors.append(f"{t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
+                print(f"FAIL  {t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
+                continue
+            label = "全カテゴリ 全件" if t.is_full else f"{t.group} カテゴリ"
+            specs.append(ImageSpec(f"{t.key}.png", "", label, "", f"約{n:,}件", price, "CSV", "modern",
+                                   CATEGORY_NAME, date_dot, t.theme, tuple(part["subcategories"])))
+            plans.append((t, part, zip_path, upload_name, n, price))
         # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
         render_all(specs, out_dir / "images")
         print(f"データ取得日 {date_dot} / S3 {obj.key}({obj.size:,} bytes) / 対象 {len(plans)} 商品")
+
+        # 新規登録する商品: サンプル(上から5件)を作る。公開用バケットへ置くのは実行時だけ(dry-run では何も書き込まない)
+        news = {}
+        for t, part, zip_path, upload_name, n, price in plans:
+            if t.base_item_id:
+                continue
+            sample_name = f"sample_{t.slug}.csv"
+            sample_path = Path(work) / sample_name
+            rows = make_sample_csv(part["path"], sample_path, 5)
+            link = sample_url(sample_bucket, sample_region, sample_name)
+            cols = [("サブカテゴリー" if c == "カテゴリー" else c) for c in read_header(part["path"])]
+            news[t.group] = dict(
+                title=build_title(t.group, n),
+                desc=build_description(t.group, n, date_dot, cols, part["subcategories"], link),
+                sample_name=sample_name, sample_path=sample_path, sample_rows=rows, sample_link=link)
+        if news and not args.dry_run:
+            for g, info in news.items():
+                try:
+                    publish_sample(s3, sample_bucket, info["sample_name"], info["sample_path"], info["sample_link"])
+                    print(f"OK    サンプルデータを公開しました(上から{info['sample_rows']}件): {info['sample_link']}")
+                except Exception as e:
+                    print(f"FAIL  サンプルデータの公開に失敗: {e}")
+                    return 1
         try:
             with base_session(s3) as client:
-                for t, part, zip_path, upload_name, n in plans:
+                for t, part, zip_path, upload_name, n, price in plans:
                     try:
+                        image = out_dir / "images" / f"{t.key}.png"
+                        size = f"ファイル {upload_name}({zip_path.stat().st_size:,} bytes)"
+                        if not t.base_item_id:
+                            info = news[t.group]
+                            existing = client.find_items_by_title(info["title"])
+                            if existing:
+                                raise ProductError(f"同名の商品が既に BASE にあります(商品ID {', '.join(existing)})。config/yahoo_products.csv に base_item_id を書いてください")
+                            print(f"{'DRY  ' if args.dry_run else 'NEW  '} {t.group}: 新規登録 / 店舗 {part['stores']:,} → 約{n:,}件 / "
+                                  f"サブカテゴリー {len(part['subcategories'])} 種 / {size} / ¥{price:,} / 公開 / カテゴリ {CATEGORY_NAME}")
+                            print(f"        商品名: {info['title']}")
+                            if args.dry_run:
+                                print("        説明文:")
+                                for ln in info["desc"].splitlines():
+                                    print(f"          {ln}")
+                                continue
+                            item_id = client.create_digital_item(
+                                title=info["title"], description=info["desc"], price=price, stock=99,
+                                image_path=image, file_path=zip_path, upload_name=upload_name, publish=True, category=CATEGORY_NAME)
+                            client.verify_item(item_id, title=info["title"], price=price, upload_name=upload_name,
+                                               description=info["desc"], category=CATEGORY_NAME, public=True)
+                            state.mark_registered(f"yahoo:{t.group}", item_id, s3_key=obj.key, s3_etag=obj.etag)
+                            state.mark_done(item_id, obj)
+                            print(f"OK    {t.group}: 新規登録しました(商品ID {item_id}。config/yahoo_products.csv の base_item_id に書いておくと分かりやすい)")
+                            pause(2)
+                            continue
                         cur = client.read_item(t.base_item_id)
-                        if str(cur["price"]).replace(",", "") != str(t.price):
-                            raise ProductError(f"BASE の価格 ¥{cur['price']} が設定({t.price})と違います。設定を確認してください")
                         if "Yahoo" not in cur["title"] or not any("Yahoo" in c for c in cur["categories"]):
                             raise ProductError(f"商品 {t.base_item_id} は Yahoo!ショッピングの商品ではないようです: {cur['title']!r}")
                         title = new_title(cur["title"], n)
                         desc = new_description(cur["description"], n, date_dot, part["subcategories"])
+                        old_price = str(cur["price"]).replace(",", "")
                         print(f"{'DRY  ' if args.dry_run else 'PLAN '} {t.group}(商品 {t.base_item_id}): 店舗 {part['stores']:,} → 約{n:,}件 / "
-                              f"サブカテゴリー {len(part['subcategories'])} 種 / ファイル {upload_name}({zip_path.stat().st_size:,} bytes) / ¥{t.price:,}(変更なし)")
+                              f"サブカテゴリー {len(part['subcategories'])} 種 / {size} / ¥{old_price} → ¥{price:,}")
                         print(f"        商品名: {cur['title']} → {title}")
                         if args.dry_run:
                             continue
                         client.replace_file(t.base_item_id, zip_path, upload_name)
-                        client.update_item(t.base_item_id, description=desc, title=title, image_path=out_dir / "images" / f"{t.base_item_id}.png")
-                        client.verify_item(t.base_item_id, title=title, price=t.price, upload_name=upload_name, description=desc)
+                        client.update_item(t.base_item_id, description=desc, title=title, price=price, image_path=image)
+                        client.verify_item(t.base_item_id, title=title, price=price, upload_name=upload_name, description=desc)
                         state.mark_done(t.base_item_id, obj)
-                        print(f"OK    {t.group}(商品 {t.base_item_id}): データ・商品画像・商品名・説明文を差し替えました")
+                        print(f"OK    {t.group}(商品 {t.base_item_id}): データ・商品画像・商品名・価格・説明文を差し替えました")
                         pause(2)
                     except Exception as e:  # 1商品の失敗で他の商品を止めない
                         errors.append(f"{t.group}: {e}")
-                        print(f"FAIL  {t.group}(商品 {t.base_item_id}): {e}")
+                        print(f"FAIL  {t.group}(商品 {t.base_item_id or '新規'}): {e}")
         except LoginError as e:
             print(f"FAIL  {e}")
             return 1
@@ -623,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
     ys = sub.add_parser("yahoo-stats", help="Yahoo の CSV をグループ(= BASE の商品)に分けたときの行数・店舗数を数える")
     ys.add_argument("--key", default="shops/yahoo/yahoo_latest.csv")
     ys.add_argument("--groups", default="config/yahoo_groups.csv")
+    ys.add_argument("--detail", default="", help="第2階層の内訳を見たい第1階層の名前(半角カンマ区切り。例: ドリンク、水、お酒,アルコール用品)")
     ys.set_defaults(func=cmd_yahoo_stats)
 
     ls = sub.add_parser("ls", help="S3 のキー一覧を表示する(中身は読まない)")
