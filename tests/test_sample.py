@@ -63,3 +63,18 @@ def test_analyze_csv_shows_only_low_cardinality_non_sensitive_columns(tmp_path):
     assert "食品=666" in text and "家電=334" in text  # カテゴリの内訳
     assert "03-1234" not in text and "会社1" not in text and "https://x" not in text  # 個人情報・種類の多い列は中身を出さない
     assert "電話番号: 入力あり 1,000" in text
+
+
+def test_analyze_focus_column_shows_details_but_never_sensitive_columns(tmp_path):
+    from base_sync.sample import analyze_csv
+
+    f = tmp_path / "y.csv"
+    rows = ["会社名,電話番号,カテゴリー"]
+    for i in range(500):
+        rows.append(f"会社{i},03-1234-{i:04d},食品>サブ{i}")  # 値の種類が多い
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    plain = "\n".join(analyze_csv(f, max_distinct=50))
+    assert "[詳細]" not in plain and "サブ1" not in plain
+    text = "\n".join(analyze_csv(f, max_distinct=50, focus=["カテゴリー", "電話番号"]))
+    assert "値の種類 500" in text and "'>'=500" in text and "食品>サブ1=1" in text
+    assert "03-1234" not in text  # 個人情報の列は focus に指定しても出さない
