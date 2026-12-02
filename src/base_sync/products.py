@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-from .images import ImageSpec, render_all
+from .images import DEFAULT_THEME, THEMES, ImageSpec, render_all
 from .mapping import MappingRow
 from .s3 import download, find_latest
 
@@ -138,6 +138,7 @@ class ProductSpec:
     stock: int = 9999  # BASE の在庫数
     sample_name: str = ""  # サンプルデータ(上から5件)のファイル名。省略時は sample_<ファイル名>.csv
     category: str = ""  # BASE の既存カテゴリ名(任意。画面上のカテゴリ名と完全一致。未作成のカテゴリは作れません)
+    theme: str = DEFAULT_THEME  # 商品画像の配色(images.THEMES のキー)。データ取得元ごとに変えると取得元の違いが伝わる
 
 
 def load_products(path: str) -> list[ProductSpec]:
@@ -160,8 +161,11 @@ def load_products(path: str) -> list[ProductSpec]:
         sample_name = rec.get("sample_name") or f"sample_{PurePosixPath(upload_name).stem}.csv"
         if "/" in sample_name or "*" in sample_name:
             raise ProductError(f"{path} {n} 行目: sample_name が不正です: {sample_name!r}")
+        theme = rec.get("theme") or DEFAULT_THEME
+        if theme not in THEMES:
+            raise ProductError(f"{path} {n} 行目: theme は {sorted(THEMES)} のいずれか: {theme!r}")
         out.append(ProductSpec(rec["s3_key"], rec["source"], rec["name"], rec.get("format") or "CSV", slug,
-                               upload_name, stock, sample_name, rec.get("category", "")))
+                               upload_name, stock, sample_name, rec.get("category", ""), theme))
     return out
 
 
@@ -212,7 +216,8 @@ def build_info(p: ProductSpec, local: Path, obj, out_dir: Path, sample_bucket: s
     dest.mkdir(parents=True, exist_ok=True)
     if with_image:
         render_all(
-            [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source, acquired.strftime("%Y.%m.%d"))], dest
+            [ImageSpec("image.png", "", p.name, "", f"約{approx_count(count):,}件", price, p.fmt, "modern", p.source,
+                       acquired.strftime("%Y.%m.%d"), p.theme)], dest
         )
     sample_rows = make_sample_csv(local, dest / p.sample_name)
     link = sample_url(sample_bucket, sample_region, p.sample_name) if sample_bucket else ""

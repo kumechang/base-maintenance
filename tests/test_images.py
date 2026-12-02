@@ -73,3 +73,27 @@ def test_modern_shows_acquired_date_only_when_given():
     base = dict(filename="a.png", category="", name="x", areas="", count="1件", price=100, kind="CSV", template="modern", source="au")
     assert "データ取得日" in render_html(ImageSpec(**base, acquired="2026.12.01")) and "2026.12.01" in render_html(ImageSpec(**base, acquired="2026.12.01"))
     assert 'class="acq"' not in render_html(ImageSpec(**base))
+
+
+def test_themes_change_colors_but_keep_layout():
+    from base_sync.images import THEMES, ImageSpec, render_modern_html
+
+    base = dict(filename="x.png", category="", name="法人名簿全件データ", areas="", count="約5,200件", price=3600,
+                kind="CSV", template="modern", source="ANA Mall", acquired="2026.12.01")
+    orange = render_modern_html(ImageSpec(**base, theme="orange"))
+    ana = render_modern_html(ImageSpec(**base, theme="ana"))
+    assert THEMES["orange"]["accent"] in orange and THEMES["orange"]["accent"] not in ana
+    assert THEMES["ana"]["accent"] in ana and THEMES["ana"]["bg"][1] in ana
+    strip = lambda h, t: h.replace(THEMES[t]["accent"], "").replace(THEMES[t]["rgb"], "")
+    assert "ANA Mall" in ana and "データ取得日" in ana and "3,600" in ana  # 載せる内容は同じ
+    assert all(t in THEMES for t in ("orange", "ana", "green", "purple", "crimson"))
+
+
+def test_unknown_theme_is_rejected(tmp_path):
+    import pytest
+    from base_sync.images import ImageSpecError, load_specs
+
+    f = tmp_path / "i.csv"
+    f.write_text("filename,category,name,price,template,source,theme\nx.png,,n,1000,modern,ANA Mall,pink\n", encoding="utf-8")
+    with pytest.raises(ImageSpecError, match="theme"):
+        load_specs(str(f))

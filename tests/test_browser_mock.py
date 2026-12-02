@@ -57,14 +57,23 @@ document.getElementById('reg').addEventListener('click', async () => {
 
 EDIT_NEW = """<h1>商品編集</h1><input id=itemDetail_name value="{name}"><input id=itemDetail_price value="{price}">
 <textarea id=itemDetail_detail>{detail}</textarea><div id=cur>{file}</div>
+<div class="images_x"><div class="image_x draggable"><div class="imageBlock_a"><img src="/img/{image}"><button type=button class="delete_q">x</button></div></div>
+<div class="image_x"><input type=file accept="image/*"></div></div>
 <label><input type=radio name=display id=displaytrue0 {pub}>公開</label>
 <label><input type=radio name=display id=displayfalse1 {priv}>非公開</label>
 <label><input type=checkbox id=c1 {c1}>Yahoo!ショッピング</label>
 <label><input type=checkbox id=c2 {c2}>au PAY マーケット</label>
 <button id=save>変更を保存</button>
 <script>
+document.querySelector('button.delete_q').addEventListener('click', e => e.target.closest('.imageBlock_a').remove());
+document.querySelector('input[type=file]').addEventListener('change', e => {{
+  const d = document.createElement('div'); d.className = 'imageBlock_a';
+  d.innerHTML = '<img src="/img/' + e.target.files[0].name + '"><button type=button class="delete_q">x</button>';
+  document.querySelector('.images_x').insertBefore(d, document.querySelector('.images_x').lastElementChild);
+}});
 document.getElementById('save').addEventListener('click', async () => {{
-  await fetch('/update', {{method: 'POST', body: JSON.stringify({{detail: itemDetail_detail.value,
+  const im = document.querySelector('.imageBlock_a img');
+  await fetch('/update', {{method: 'POST', body: JSON.stringify({{image: im ? im.getAttribute('src').split('/').pop() : '', detail: itemDetail_detail.value,
     name: itemDetail_name.value, price: itemDetail_price.value,
     display: displaytrue0.checked ? 'public' : (displayfalse1.checked ? 'private' : ''),
     cats: [c1.checked && 'Yahoo!ショッピング', c2.checked && 'au PAY マーケット'].filter(Boolean)}})}});
@@ -115,6 +124,7 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith("/edit/777") and STORE["created"]:
             c = STORE["created"]
             return self._send(EDIT_NEW.format(name=c["name"], price=c["price"], file=c["file"], detail=c["detail"],
+                                              image=c.get("image", ""),
                                               pub="checked" if c.get("display") == "public" else "",
                                               priv="checked" if c.get("display") == "private" else "",
                                               c1="checked" if "Yahoo!ショッピング" in c["cats"] else "",
@@ -349,3 +359,35 @@ def test_update_item_title_price_and_publish(server, tmp_path):
         with pytest.raises(base_client.BaseError, match="公開設定"):
             c.verify_item(item_id, title="商品A(約6,000件)", price=4200, upload_name="aupay.csv", public=False)
     assert STORE["created"]["display"] == "public" and STORE["created"]["price"] == "4200"
+
+
+def test_update_item_replaces_main_image(server, tmp_path):
+    """メイン画像を新しい画像に入れ替えて保存し、開き直して入れ替わったことを確認する。"""
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    img, csv = _make_files(tmp_path)
+    new_img = tmp_path / "new_image.png"
+    new_img.write_bytes(img.read_bytes())
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        item_id = c.create_digital_item(title="商品B", description="d", price=100, stock=1, image_path=img, file_path=csv, upload_name="aupay.csv")
+        old = STORE["created"]["image"]
+        assert old == img.name
+        c.update_item(item_id, description="d2", image_path=new_img)
+    assert STORE["created"]["image"] == "new_image.png" and STORE["created"]["detail"] == "d2"
+
+
+def test_update_item_image_not_replaced_is_detected(server, tmp_path):
+    """同じ名前の画像で入れ替えても変わらない = 保存後も古い画像のまま、は検出する(入れ替え失敗の取りこぼし防止)。"""
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    img, csv = _make_files(tmp_path)
+    with base_client.browser_session() as page:
+        STORE["logged_in"] = True
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        item_id = c.create_digital_item(title="商品C", description="d", price=100, stock=1, image_path=img, file_path=csv, upload_name="aupay.csv")
+        with pytest.raises(base_client.BaseError, match="入れ替わっていません"):
+            c.update_item(item_id, description="d2", image_path=img)  # 同じファイル名 → 変化なしと判定

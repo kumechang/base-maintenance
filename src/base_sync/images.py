@@ -19,6 +19,22 @@ PER_LINE = 3  # 都道府県を1行に並べる数
 
 TEMPLATES = {"simple", "modern"}
 
+# modern テンプレートの配色。データ取得元ごとに色合いを変えて、取得元が違うことが一目で分かるようにする。
+# bg: 背景グラデーションの3色 / accent*: 強調色(見出し線・金額) / glow1,glow2: 背景の光(R,G,B) / tint: 取得元の文字の下側の色
+THEMES = {
+    "orange": dict(bg=("#070c1e", "#0e1a3b", "#170f2e"), accent="#ff781c", rgb="255,120,28", light="#ffd36b", dark="#ff4d2d",
+                   glow2="64,120,255", tint="#c9d6ff"),
+    "ana": dict(bg=("#021a45", "#06308a", "#0a1f5c"), accent="#2fb4ff", rgb="47,180,255", light="#c2ecff", dark="#1478ff",
+                glow2="150,200,255", tint="#b9dcff"),
+    "green": dict(bg=("#04140f", "#0a2a22", "#0b1f1a"), accent="#2ee6a6", rgb="46,230,166", light="#c9ffe9", dark="#12b886",
+                  glow2="60,200,120", tint="#c6f5e3"),
+    "purple": dict(bg=("#0d0720", "#1d1048", "#2a0f3d"), accent="#b48cff", rgb="180,140,255", light="#eadbff", dark="#7c4dff",
+                   glow2="255,90,200", tint="#e2d4ff"),
+    "crimson": dict(bg=("#1a0509", "#3a0d18", "#240a1a"), accent="#ff4d6d", rgb="255,77,109", light="#ffc2cf", dark="#d6204a",
+                    glow2="255,140,60", tint="#ffd5dc"),
+}
+DEFAULT_THEME = "orange"
+
 
 class ImageSpecError(ValueError):
     pass
@@ -36,6 +52,7 @@ class ImageSpec:
     template: str = "simple"  # simple=サンプル再現版 / modern=ダーク基調のデザイン版
     source: str = ""  # modern 用: データ取得元(例: au)
     acquired: str = ""  # modern 用: データ取得日(例: 2026.12.01)。空なら表示しない
+    theme: str = DEFAULT_THEME  # modern 用: 配色(THEMES のキー)
 
 
 def load_specs(path: str) -> list[ImageSpec]:
@@ -48,13 +65,16 @@ def load_specs(path: str) -> list[ImageSpec]:
             fn = rec["filename"]
             price = int(rec["price"].replace(",", "").replace("¥", ""))
             spec = ImageSpec(fn, rec["category"], rec["name"], rec.get("areas", ""), rec.get("count", ""), price,
-                             rec.get("kind") or "CSVデータ", rec.get("template") or "simple", rec.get("source", ""))
+                             rec.get("kind") or "CSVデータ", rec.get("template") or "simple", rec.get("source", ""),
+                             rec.get("acquired", ""), rec.get("theme") or DEFAULT_THEME)
         except (KeyError, ValueError) as e:
             raise ImageSpecError(f"{path} {n} 行目が不正です({e!r})。必須列: filename, category, name, price") from None
         if not spec.filename.lower().endswith(".png") or PurePosixPath(spec.filename).name != spec.filename:
             raise ImageSpecError(f"{path} {n} 行目: filename は「xxx.png」の形式で指定してください: {fn!r}")
         if spec.template not in TEMPLATES:
             raise ImageSpecError(f"{path} {n} 行目: template は {sorted(TEMPLATES)} のいずれか: {spec.template!r}")
+        if spec.theme not in THEMES:
+            raise ImageSpecError(f"{path} {n} 行目: theme は {sorted(THEMES)} のいずれか: {spec.theme!r}")
         if spec.template == "modern" and not spec.source:
             raise ImageSpecError(f"{path} {n} 行目: template=modern には source(データ取得元)が必要です")
         specs.append(spec)
@@ -100,8 +120,9 @@ def split_count(count: str) -> tuple[str, str, str]:
     return count[: m.start()].strip(), m.group(), (count[m.end():].strip() or "件")
 
 
-FILE_ICON = f"""<svg viewBox="0 0 64 80" width="64" height="80" xmlns="http://www.w3.org/2000/svg">
-<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="{ORANGE}"/></linearGradient></defs>
+def file_icon(light: str, accent: str) -> str:
+    return f"""<svg viewBox="0 0 64 80" width="64" height="80" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{light}"/><stop offset="1" stop-color="{accent}"/></linearGradient></defs>
 <path d="M6 4h36l16 16v54a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="none" stroke="url(#g)" stroke-width="4" stroke-linejoin="round"/>
 <path d="M42 4v16h16" fill="none" stroke="url(#g)" stroke-width="4" stroke-linejoin="round"/>
 <path d="M16 38h32M16 50h32M16 62h32M28 32v34" stroke="url(#g)" stroke-width="3" opacity=".9"/></svg>"""
@@ -113,14 +134,16 @@ def render_modern_html(s: ImageSpec) -> str:
     pre, num, unit = split_count(s.count)
     name_size = _fit(s.name, 58, 14, 36)
     fmt = (s.kind if s.kind != "CSVデータ" else "CSV")
+    t = THEMES[s.theme]
+    ACC, RGB = t["accent"], t["rgb"]
     return f"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{SIZE}px;height:{SIZE}px}}
 body{{position:relative;overflow:hidden;color:#fff;
   background:
-    radial-gradient(circle at 88% 8%, rgba(255,120,28,.50), transparent 42%),
-    radial-gradient(circle at 6% 98%, rgba(64,120,255,.34), transparent 46%),
-    linear-gradient(145deg,#070c1e 0%,#0e1a3b 55%,#170f2e 100%);
+    radial-gradient(circle at 88% 8%, rgba({RGB},.50), transparent 42%),
+    radial-gradient(circle at 6% 98%, rgba({t["glow2"]},.34), transparent 46%),
+    linear-gradient(145deg,{t["bg"][0]} 0%,{t["bg"][1]} 55%,{t["bg"][2]} 100%);
   font-family:"Noto Sans CJK JP","Noto Sans JP","Hiragino Sans","Yu Gothic","IPAGothic",sans-serif}}
 .grid{{position:absolute;inset:0;
   background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
@@ -128,20 +151,20 @@ body{{position:relative;overflow:hidden;color:#fff;
   -webkit-mask-image:linear-gradient(180deg,rgba(0,0,0,.9),rgba(0,0,0,.15) 70%,transparent)}}
 .edge{{position:absolute;inset:26px;border:2px solid rgba(255,255,255,.12);border-radius:36px}}
 .eyebrow{{position:absolute;left:96px;top:92px;display:flex;align-items:center;gap:18px;
-  font:700 26px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.32em;color:{ORANGE}}}
-.eyebrow i{{display:block;width:72px;height:3px;background:{ORANGE}}}
+  font:700 26px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.32em;color:{ACC}}}
+.eyebrow i{{display:block;width:72px;height:3px;background:{ACC}}}
 .tag{{position:absolute;right:96px;top:84px;padding:12px 26px;border:2px solid rgba(255,255,255,.3);border-radius:999px;
   font:600 24px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.2em;color:rgba(255,255,255,.85)}}
 .srcwrap{{position:absolute;left:84px;top:118px;width:1112px;height:340px;display:flex;align-items:flex-end}}
 .source{{display:inline-block;white-space:nowrap;font-size:300px;font-weight:800;letter-spacing:-.04em;line-height:1.1;
   font-family:"Liberation Sans","Noto Sans CJK JP",Arial,sans-serif;
-  background:linear-gradient(180deg,#fff 30%,#c9d6ff);-webkit-background-clip:text;color:transparent}}
+  background:linear-gradient(180deg,#fff 30%,{t["tint"]});-webkit-background-clip:text;color:transparent}}
 .name{{position:absolute;left:98px;top:470px;font-size:{name_size}px;font-weight:700;letter-spacing:.04em;color:rgba(255,255,255,.92)}}
 .acq{{position:absolute;right:98px;top:482px;padding:12px 26px;border-radius:999px;display:flex;align-items:baseline;gap:14px;
   background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.22);white-space:nowrap}}
 .acq .k{{font-size:25px;font-weight:500;letter-spacing:.1em;color:rgba(255,255,255,.65)}}
 .acq .v{{font:700 40px/1 "Liberation Sans",Arial,sans-serif;letter-spacing:.04em;color:#fff}}
-.rule{{position:absolute;left:98px;right:98px;top:572px;height:2px;background:linear-gradient(90deg,{ORANGE},rgba(255,120,28,0))}}
+.rule{{position:absolute;left:98px;right:98px;top:572px;height:2px;background:linear-gradient(90deg,{ACC},rgba({RGB},0))}}
 .card{{position:absolute;top:620px;height:230px;border-radius:30px;padding:34px 40px;
   background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.04));border:2px solid rgba(255,255,255,.16)}}
 .card.fmt{{left:98px;width:410px;display:flex;align-items:center;gap:30px}}
@@ -157,7 +180,7 @@ body{{position:relative;overflow:hidden;color:#fff;
 .price .lab{{display:flex;align-items:center;gap:16px}}
 .price .lab:after{{content:"";flex:1;height:2px;background:rgba(255,255,255,.14)}}
 .pv{{margin-top:6px;display:flex;align-items:baseline;gap:14px;white-space:nowrap;
-  background:linear-gradient(90deg,#ffd36b,{ORANGE} 55%,#ff4d2d);-webkit-background-clip:text;color:transparent;
+  background:linear-gradient(90deg,{t["light"]},{ACC} 55%,{t["dark"]});-webkit-background-clip:text;color:transparent;
   font-family:"Liberation Sans",Arial,sans-serif;font-weight:800;line-height:1.05}}
 .pv .y{{font-size:120px}}
 .pv .n{{font-size:236px;letter-spacing:-.03em}}
@@ -169,7 +192,7 @@ body{{position:relative;overflow:hidden;color:#fff;
 <div class="name">{e(s.name)}</div>
 {f'<div class="acq"><span class="k">データ取得日</span><span class="v">{e(s.acquired)}</span></div>' if s.acquired else ''}
 <div class="rule"></div>
-<div class="card fmt">{FILE_ICON}<div class="txt"><div class="lab">購入データ形式</div><div class="fmtv">{e(fmt)}</div></div></div>
+<div class="card fmt">{file_icon(t["light"], ACC)}<div class="txt"><div class="lab">購入データ形式</div><div class="fmtv">{e(fmt)}</div></div></div>
 <div class="card cnt"><div class="lab">データ件数</div>
   <div class="cntv">{f'<span class="p">{e(pre)}</span>' if pre else ''}<span class="n">{e(num)}</span><span class="u">{e(unit)}</span></div></div>
 <div class="price"><div class="lab">販売価格</div>
