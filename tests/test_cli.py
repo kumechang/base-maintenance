@@ -204,14 +204,12 @@ def _yahoo_env(monkeypatch, tmp_path):
             return []
 
         def create_digital_item(self, **kw):
-            import zipfile
-            assert zipfile.is_zipfile(kw["file_path"]) and Path(kw["image_path"]).exists() and kw["publish"] is True
+            assert Path(kw["file_path"]).suffix == ".csv" and Path(kw["image_path"]).exists() and kw["publish"] is True
             calls.append(("create", kw["title"], kw["price"], kw["stock"], kw["category"], kw["description"], kw["upload_name"]))
             return "777"
 
         def replace_file(self, item_id, path, name):
-            import zipfile
-            assert zipfile.is_zipfile(path)
+            assert Path(path).suffix == ".csv" and name.endswith(".csv") and Path(path).read_bytes().startswith(b"\xef\xbb\xbf")
             calls.append(("replace", item_id, name, Path(path).stat().st_size))
 
         def update_item(self, item_id, **kw):
@@ -249,7 +247,7 @@ def test_yahoo_refresh_replaces_data_image_title_price_and_description_then_skip
     upd = {c[1]: c for c in calls if c[0] == "update"}
     assert [c[0] for c in calls if c[1] == "999"] == ["replace", "update", "verify"]
     rep = [c for c in calls if c[0] == "replace" and c[1] == "999"][0]
-    assert rep[2].startswith("ファッション_") and rep[2].endswith(".zip")
+    assert rep[2].startswith("ファッション_") and rep[2].endswith(".csv")
     assert "約300件" in upd["999"][2] and "約300件のデータ" in upd["999"][3] and "データ取得日" in upd["999"][3]
     assert "https://x/sample.csv" in upd["999"][3] and "メンズファッション、腕時計、アクセサリー" in upd["999"][3].replace("レディースファッション、", "")
     assert upd["999"][4] == 200  # 300件 × 0.7 = 210円 → 100円単位で切り捨て
