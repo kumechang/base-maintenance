@@ -103,10 +103,11 @@ jobs:
 
       - name: CSV の構造を調べる(analyze。個人情報の列の中身は出さない)
         if: env.MODE == 'analyze'
-        run: python -m base_sync analyze --key "$ANALYZE_KEY"
+        run: python -m base_sync analyze --key "$ANALYZE_KEY" --column "$ANALYZE_COLUMN"
         env:
           PYTHONPATH: src
           ANALYZE_KEY: ${{ inputs.path }}
+          ANALYZE_COLUMN: ${{ inputs.item }}  # 詳しく調べる列名(カンマ区切り。任意)
 
       - name: BASE の商品一覧(items。読み取りのみ)
         if: env.MODE == 'items'
