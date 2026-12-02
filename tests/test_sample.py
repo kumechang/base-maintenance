@@ -48,3 +48,18 @@ def test_fill_rate(tmp_path):
     f = tmp_path / "f.csv"
     f.write_text("a,b\n1,\n2,x\n3,\n4,\n", encoding="utf-8")
     assert inspect_csv(f)["fill_rate"] == [100, 25]
+
+
+def test_analyze_csv_shows_only_low_cardinality_non_sensitive_columns(tmp_path):
+    from base_sync.sample import analyze_csv
+
+    f = tmp_path / "y.csv"
+    rows = ["会社名,電話番号,カテゴリー,店舗URL"]
+    for i in range(1000):
+        rows.append(f"会社{i},03-1234-{i:04d},{'食品' if i % 3 else '家電'},https://x/{i}")
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    text = "\n".join(analyze_csv(f))
+    assert "データ行数: 1,000" in text
+    assert "食品=666" in text and "家電=334" in text  # カテゴリの内訳
+    assert "03-1234" not in text and "会社1" not in text and "https://x" not in text  # 個人情報・種類の多い列は中身を出さない
+    assert "電話番号: 入力あり 1,000" in text

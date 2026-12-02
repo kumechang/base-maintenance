@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/。/ で全体) / items=BASE の商品一覧(item にカテゴリ名を入れると、そのカテゴリの商品の説明文まで表示)"
+        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/。/ で全体) / analyze=S3 の CSV の構造(path に S3 キー。列名・件数・カテゴリ内訳のみ) / items=BASE の商品一覧(item にカテゴリ名を入れると、そのカテゴリの商品の説明文まで表示)"
         type: choice
-        options: [sync, dry-run, inspect, keepalive, ls, items]
+        options: [sync, dry-run, inspect, keepalive, ls, items, analyze]
         default: dry-run
       item:
         description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
@@ -100,6 +100,13 @@ jobs:
         env:
           PYTHONPATH: src
           LS_PREFIX: ${{ inputs.path }}
+
+      - name: CSV の構造を調べる(analyze。個人情報の列の中身は出さない)
+        if: env.MODE == 'analyze'
+        run: python -m base_sync analyze --key "$ANALYZE_KEY"
+        env:
+          PYTHONPATH: src
+          ANALYZE_KEY: ${{ inputs.path }}
 
       - name: BASE の商品一覧(items。読み取りのみ)
         if: env.MODE == 'items'

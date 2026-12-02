@@ -18,13 +18,13 @@ import os
 import sys
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import boto3
 
 from .base_client import BaseClient, ExistingItemError, LoginError, browser_session, pause
-from .mapping import MappingError, load_mapping
-from .s3 import SessionStore, StateStore, parse_s3_uri
+from .mapping import MappingError, MappingRow, load_mapping
+from .s3 import SessionStore, StateStore, download, find_latest, parse_s3_uri
 from .sync import Plan, build_plan, execute
 
 DEFAULT_STATE_KEY = ".base-sync/state.json"
@@ -412,6 +412,25 @@ def cmd_items(args) -> int:
     return 0
 
 
+def cmd_analyze(args) -> int:
+    """S3 の大きな CSV の構造を調べる(列名・行数・入力率・カテゴリ等の内訳のみ。個人情報の列と値の種類が多い列の中身は出さない)。"""
+    from .sample import analyze_csv
+
+    s3 = boto3.client("s3")
+    bucket = env("S3_BUCKET", required=True)
+    obj = find_latest(s3, bucket, MappingRow(args.key, "0", PurePosixPath(args.key).name))
+    if obj is None:
+        print(f"エラー: S3 に見つかりません: {args.key}")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="base-analyze-") as tmp:
+        local = Path(tmp) / "data.csv"
+        download(s3, bucket, obj, str(local))
+        print(f"s3://{bucket}/{obj.key} ({obj.size:,} bytes, {obj.last_modified:%Y-%m-%d %H:%M} UTC)")
+        for line in analyze_csv(local):
+            print(line)
+    return 0
+
+
 def cmd_sample(args) -> int:
     from .sample import sample_products
 
@@ -465,6 +484,10 @@ def main(argv: list[str] | None = None) -> int:
     it.add_argument("--all", action="store_true", help="--category 指定時も他の商品の概要を表示")
     it.add_argument("--detail", action="store_true", help="説明文も表示")
     it.set_defaults(func=cmd_items)
+
+    an = sub.add_parser("analyze", help="S3 の大きな CSV の構造を調べる(列名・行数・入力率・カテゴリ等の内訳)")
+    an.add_argument("--key", required=True)
+    an.set_defaults(func=cmd_analyze)
 
     ls = sub.add_parser("ls", help="S3 のキー一覧を表示する(中身は読まない)")
     ls.add_argument("--prefix", default="shops/")
