@@ -9,7 +9,7 @@ on:
       mode:
         description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/。/ で全体) / analyze=S3 の CSV の構造(path に S3 キー。列名・件数・カテゴリ内訳のみ) / items=BASE の商品一覧(item にカテゴリ名を入れると、そのカテゴリの商品の説明文まで表示)"
         type: choice
-        options: [sync, dry-run, inspect, keepalive, ls, items, analyze]
+        options: [sync, dry-run, inspect, keepalive, ls, items, analyze, yahoo-stats]
         default: dry-run
       item:
         description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
@@ -109,6 +109,12 @@ jobs:
           ANALYZE_KEY: ${{ inputs.path }}
           ANALYZE_UNIQUE: ${{ inputs.clicks }}  # 種類の数だけ数える列名(カンマ区切り。任意)
           ANALYZE_COLUMN: ${{ inputs.item }}  # 詳しく調べる列名(カンマ区切り。任意)
+
+      - name: Yahoo のグループ別の行数・店舗数(yahoo-stats。読み取りのみ)
+        if: env.MODE == 'yahoo-stats'
+        run: python -m base_sync yahoo-stats
+        env:
+          PYTHONPATH: src
 
       - name: BASE の商品一覧(items。読み取りのみ)
         if: env.MODE == 'items'

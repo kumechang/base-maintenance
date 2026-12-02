@@ -431,6 +431,29 @@ def cmd_analyze(args) -> int:
     return 0
 
 
+def cmd_yahoo_stats(args) -> int:
+    """Yahoo の CSV を config/yahoo_groups.csv のグループ(= BASE の商品)に分けたときの、行数と店舗数を数える(読み取りのみ)。"""
+    from .yahoo import group_stats, load_groups
+
+    groups = load_groups(args.groups)
+    s3 = boto3.client("s3")
+    bucket = env("S3_BUCKET", required=True)
+    obj = find_latest(s3, bucket, MappingRow(args.key, "0", PurePosixPath(args.key).name))
+    if obj is None:
+        print(f"エラー: S3 に見つかりません: {args.key}")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="base-yahoo-") as tmp:
+        local = Path(tmp) / "data.csv"
+        download(s3, bucket, obj, str(local))
+        st = group_stats(local, groups)
+    print(f"s3://{bucket}/{obj.key} / 全 {st['total']:,} 行 / グループ {len(set(groups.values()))} / 第1階層 {len(groups)} 種")
+    for g in sorted(st["rows"], key=lambda k: -st["rows"][k]):
+        print(f"  {g}: 行数 {st['rows'][g]:,} / 店舗数 {st['stores'][g]:,}")
+    um = st["unmapped"]
+    print(f"どのグループにも入らない行: {sum(um.values()):,} 行 / {len(um)} 種" + (": " + " / ".join(f"{k}={v:,}" for k, v in sorted(um.items(), key=lambda kv: -kv[1])[:40]) if um else ""))
+    return 0
+
+
 def cmd_sample(args) -> int:
     from .sample import sample_products
 
@@ -490,6 +513,11 @@ def main(argv: list[str] | None = None) -> int:
     an.add_argument("--unique", default="", help="種類の数だけを数える列名(カンマ区切り。値は表示しない)")
     an.add_argument("--column", default="", help="詳しく調べる列名(カンマ区切り)。個人情報の列は指定しても出さない")
     an.set_defaults(func=cmd_analyze)
+
+    ys = sub.add_parser("yahoo-stats", help="Yahoo の CSV をグループ(= BASE の商品)に分けたときの行数・店舗数を数える")
+    ys.add_argument("--key", default="shops/yahoo/yahoo_latest.csv")
+    ys.add_argument("--groups", default="config/yahoo_groups.csv")
+    ys.set_defaults(func=cmd_yahoo_stats)
 
     ls = sub.add_parser("ls", help="S3 のキー一覧を表示する(中身は読まない)")
     ls.add_argument("--prefix", default="shops/")
