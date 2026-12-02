@@ -191,7 +191,7 @@ S3 の CSV から、商品登録に必要な情報を一括で作ります。
 ## Yahoo!ショッピングのカテゴリー別商品の差し替え(`yahoo-refresh`)
 
 S3 の `shops/yahoo/yahoo_latest.csv`(店舗×カテゴリーの行)から、`config/yahoo_groups.csv` の対応表に従ってグループ(= BASE の商品)ごとのファイルを作り、
-`config/yahoo_products.csv` の商品のデータ(ZIP)・商品画像・件数・価格・説明文を差し替えます。GitHub Actions の「Yahoo カテゴリー別商品の差し替え」から実行します。
+`config/yahoo_products.csv` の商品のデータ(CSV)・商品画像・件数・価格・説明文を差し替えます。GitHub Actions の「Yahoo カテゴリー別商品の差し替え」から実行します。
 
 - 1店舗 = 1行(URL で重複を除く)。1店舗が複数のカテゴリーに出ているときは、「カテゴリー」列に ` | ` でつないで入れます。
 - 価格 = 件数(100件単位に四捨五入)×0.7円を100円単位で切り捨て。`yahoo_products.csv` の `price` に数字を書いた商品(全件データ)はその金額で固定。

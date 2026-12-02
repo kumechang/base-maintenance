@@ -473,7 +473,7 @@ def cmd_yahoo_refresh(args) -> int:
     from .images import ImageSpec, render_all
     from .products import ProductError, acquired_date, approx_count, compute_price, make_sample_csv, publish_sample, read_header, sample_url
     from .yahoo import (CATEGORY_NAME, FULL_GROUP, build_description, build_title, load_groups, load_yahoo_products,
-                        make_zip, new_description, new_title, split_groups)
+                        new_description, new_title, split_groups)
 
     s3, bucket, _rows, state = setup()
     try:
@@ -541,12 +541,11 @@ def cmd_yahoo_refresh(args) -> int:
                 print(f"FAIL  {t.group}: データに該当する店舗がありません")
                 continue
             if t.image_only:
-                upload_name, zip_path, n = "", None, t.count
+                upload_name, file_path, n = "", None, t.count
             else:
-                upload_name = f"{t.file_stem}_{date8}.zip"
-                zip_path = Path(work) / "zip" / upload_name
-                zip_path.parent.mkdir(exist_ok=True)
-                make_zip(part["path"], zip_path, f"{t.file_stem}_{date8}.csv")
+                # ZIP にせず CSV をそのままアップロードする(ファイル名は取得日つきで、差し替えが画面で確認できるようにする)
+                upload_name = f"{t.file_stem}_{date8}.csv"
+                file_path = part["path"]
                 n = approx_count(part["stores"])
             price = t.price if t.price is not None else compute_price(n)
             if price < 100:
@@ -556,14 +555,14 @@ def cmd_yahoo_refresh(args) -> int:
             label = "全カテゴリ 全件" if t.is_full else f"{t.group} カテゴリ"
             specs.append(ImageSpec(f"{t.key}.png", "", label, "", f"約{n:,}件", price, "CSV", "modern",
                                    CATEGORY_NAME, "" if t.image_only else date_dot, t.theme, tuple(part["subcategories"])))
-            plans.append((t, part, zip_path, upload_name, n, price))
+            plans.append((t, part, file_path, upload_name, n, price))
         # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
         render_all(specs, out_dir / "images")
         print(f"データ取得日 {date_dot} / S3 {obj.key}({obj.size:,} bytes) / 対象 {len(plans)} 商品")
 
         # 新規登録する商品: サンプル(上から5件)を作る。公開用バケットへ置くのは実行時だけ(dry-run では何も書き込まない)
         news = {}
-        for t, part, zip_path, upload_name, n, price in plans:
+        for t, part, file_path, upload_name, n, price in plans:
             if t.base_item_id:
                 continue
             sample_name = f"sample_{t.slug}.csv"
@@ -585,7 +584,7 @@ def cmd_yahoo_refresh(args) -> int:
                     return 1
         try:
             with base_session(s3) as client:
-                for t, part, zip_path, upload_name, n, price in plans:
+                for t, part, file_path, upload_name, n, price in plans:
                     try:
                         image = out_dir / "images" / f"{t.key}.png"
                         if t.image_only:
@@ -601,7 +600,7 @@ def cmd_yahoo_refresh(args) -> int:
                             print(f"OK    {t.group}(商品 {t.base_item_id}): 商品画像を差し替えました")
                             pause(2)
                             continue
-                        size = f"ファイル {upload_name}({zip_path.stat().st_size:,} bytes)"
+                        size = f"ファイル {upload_name}({file_path.stat().st_size:,} bytes)"
                         if not t.base_item_id:
                             info = news[t.group]
                             existing = client.find_items_by_title(info["title"])
@@ -617,7 +616,7 @@ def cmd_yahoo_refresh(args) -> int:
                                 continue
                             item_id = client.create_digital_item(
                                 title=info["title"], description=info["desc"], price=price, stock=99,
-                                image_path=image, file_path=zip_path, upload_name=upload_name, publish=True, category=CATEGORY_NAME)
+                                image_path=image, file_path=file_path, upload_name=upload_name, publish=True, category=CATEGORY_NAME)
                             client.verify_item(item_id, title=info["title"], price=price, upload_name=upload_name,
                                                description=info["desc"], category=CATEGORY_NAME, public=True)
                             state.mark_registered(f"yahoo:{t.group}", item_id, s3_key=obj.key, s3_etag=obj.etag)
@@ -636,7 +635,7 @@ def cmd_yahoo_refresh(args) -> int:
                         print(f"        商品名: {cur['title']} → {title}")
                         if args.dry_run:
                             continue
-                        client.replace_file(t.base_item_id, zip_path, upload_name)
+                        client.replace_file(t.base_item_id, file_path, upload_name)
                         client.update_item(t.base_item_id, description=desc, title=title, price=price, image_path=image)
                         client.verify_item(t.base_item_id, title=title, price=price, upload_name=upload_name, description=desc)
                         state.mark_done(t.base_item_id, obj)
