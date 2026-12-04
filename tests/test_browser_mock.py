@@ -410,3 +410,20 @@ def test_list_and_read_items_are_read_only(server, tmp_path):
         assert info["title"] == "商品D" and info["price"] == "1200" and info["description"] == "説明文です"
         assert info["categories"] == ["au PAY マーケット"] and info["public"] is True and info["images"] == 1
         assert STORE["created"] == before
+
+
+def test_idle_wait_timeout_does_not_stop_processing(capsys):
+    """広告・計測の通信が続いて networkidle にならなくても、先へ進む(定期実行が一度これで失敗したため)。"""
+    from playwright.sync_api import TimeoutError as PWTimeout
+
+    from base_sync.base_client import BaseClient
+
+    class Page:
+        def wait_for_load_state(self, state, timeout=None):
+            assert state == "networkidle"
+            raise PWTimeout("Timeout 30000ms exceeded.")
+
+    c = BaseClient.__new__(BaseClient)
+    c.page = Page()
+    c._idle()  # 例外にならない
+    assert "先へ進みます" in capsys.readouterr().out

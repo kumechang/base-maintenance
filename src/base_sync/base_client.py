@@ -99,10 +99,18 @@ class BaseClient:
     def _logged_in(self) -> bool:
         return "/users/login" not in self.page.url and self.page.url.startswith(ADMIN_ORIGIN)
 
+    def _idle(self, timeout: int = 30_000) -> None:
+        """ページの通信が落ち着くのを待つ。広告・計測の通信が続いて落ち着かないことがあるので、タイムアウトしても止めず先へ進む
+        (画面の要素は、このあと各処理が個別に待つ)。"""
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=timeout)
+        except PWTimeout:
+            print("  (通信が落ち着くのを待ちましたが、時間切れのため先へ進みます)")
+
     def ensure_session(self) -> None:
         p = self.page
         p.goto(ADMIN_ORIGIN + "/", wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         if not self._logged_in():
             self.dump("session-expired")
             raise SessionExpired(
@@ -155,7 +163,7 @@ class BaseClient:
         p = self.page
         url = self.edit_url.format(item_id=item_id)
         p.goto(url, wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         if "/users/login" in p.url:
             raise LoginError("セッションが切れました")
         if "edit" not in p.url and str(item_id) not in p.url:
@@ -180,12 +188,12 @@ class BaseClient:
                             f"(画面の状態: {self._upload_diagnostics()})") from None
 
         self._click_save()
-        p.wait_for_load_state("networkidle")
+        self._idle()
         p.wait_for_timeout(1500)
 
         # 検証: 再読み込みして、保存済みファイル名が表示されていること
         p.goto(url, wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         if p.get_by_text(upload_name, exact=False).count() == 0:
             self.dump(f"item-{item_id}-verify-failed")
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした")
@@ -240,7 +248,7 @@ class BaseClient:
         found: list[str] = []
         for page_no in range(1, max_pages + 1):
             p.goto(ADMIN_ORIGIN + self.ITEM_LIST_URL.format(page=page_no), wait_until="domcontentloaded")
-            p.wait_for_load_state("networkidle")
+            self._idle()
             try:
                 p.wait_for_selector("a[href*='/items/edit/']", timeout=10_000)
             except PWTimeout:
@@ -264,7 +272,7 @@ class BaseClient:
         seen: set[str] = set()
         for page_no in range(1, max_pages + 1):
             p.goto(ADMIN_ORIGIN + self.ITEM_LIST_URL.format(page=page_no), wait_until="domcontentloaded")
-            p.wait_for_load_state("networkidle")
+            self._idle()
             try:
                 p.wait_for_selector("a[href*='/items/edit/']", timeout=10_000)
             except PWTimeout:
@@ -289,7 +297,7 @@ class BaseClient:
         """商品編集ページから、商品名・価格・説明文・チェック済みカテゴリ・公開状態・ファイル欄の表示を読む(読み取りのみ)。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         if "/users/login" in p.url:
             raise LoginError("セッションが切れました")
         info = p.evaluate(
@@ -318,7 +326,7 @@ class BaseClient:
         if existing:  # 二重登録の防止
             raise ExistingItemError(existing)
         p.goto(ADMIN_ORIGIN + self.ADD_DIGITAL_PATH, wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         if "/users/login" in p.url:
             raise LoginError("セッションが切れました")
         try:
@@ -333,7 +341,7 @@ class BaseClient:
             if img_in.count() != 1 or file_in.count() != 1:
                 raise BaseError(f"ファイル入力欄の数が想定と違います(画像 {img_in.count()} / ファイル {file_in.count()})")
             img_in.set_input_files(str(image_path))
-            p.wait_for_load_state("networkidle")
+            self._idle()
             file_in.set_input_files(str(file_path))
             try:
                 p.get_by_text(upload_name, exact=False).first.wait_for(timeout=120_000)
@@ -393,7 +401,7 @@ class BaseClient:
             )
         except PWTimeout:
             raise BaseError("新しい商品画像のアップロードが画面に反映されませんでした") from None
-        p.wait_for_load_state("networkidle")
+        self._idle()
         # 先頭の古い画像を削除する(新しい画像は末尾に追加されるので、削除後は新しい画像がメインになる)
         first_block = p.locator(self.IMG_BLOCK_SELECTOR).first
         first_block.hover()
@@ -417,7 +425,7 @@ class BaseClient:
         ファイルには触れない。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         if "/users/login" in p.url:
             raise LoginError("セッションが切れました")
         try:
@@ -432,12 +440,12 @@ class BaseClient:
                 self._check_category(category)
             old_main = self._replace_main_image(image_path) if image_path else None
             p.get_by_role("button", name="変更を保存", exact=True).click()
-            p.wait_for_load_state("networkidle")
+            self._idle()
             p.wait_for_timeout(2000)
             if image_path:
                 # 開き直して、メイン画像が入れ替わっていること(古い画像のままではないこと)を確かめる
                 p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
-                p.wait_for_load_state("networkidle")
+                self._idle()
                 now = self._image_names()
                 if not now or now[0] == old_main:
                     raise BaseError(f"商品 {item_id}: 保存後もメイン画像が入れ替わっていません(画像: {now})")
@@ -459,7 +467,7 @@ class BaseClient:
         """登録した商品の編集ページを開き直し、商品名・価格・ファイル名が保存されていることを確認する。"""
         p = self.page
         p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         got_title = p.locator("#itemDetail_name").input_value()
         got_price = p.locator("#itemDetail_price").input_value().replace(",", "")
         problems = []
@@ -489,13 +497,13 @@ class BaseClient:
         p = self.page
         url = ADMIN_ORIGIN + path if path else self.edit_url.format(item_id=item_id)
         p.goto(url, wait_until="domcontentloaded")
-        p.wait_for_load_state("networkidle")
+        self._idle()
         print("URL:", p.url, "/ title:", p.title())
         for text in clicks or []:
             # 画面上の表示文字でボタン/リンクを順にクリックして、遷移先を調べる(人が辿る操作の再現)
             target = p.get_by_text(text, exact=True).locator("visible=true").first
             target.click()
-            p.wait_for_load_state("networkidle")
+            self._idle()
             p.wait_for_timeout(1000)
             print(f"click {text!r} -> URL: {p.url} / title: {p.title()}")
         self.dump(f"inspect-{item_id or path.strip(chr(47)).replace(chr(47), chr(95))}")
