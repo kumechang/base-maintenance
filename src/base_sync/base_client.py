@@ -211,7 +211,12 @@ class BaseClient:
                   const t = e => (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
                   const errs = [...document.querySelectorAll('[role=alert], [class*=rror], [class*=oast], [class*=lert]')].map(t).filter(Boolean).slice(0, 5);
                   const f = dc && dc.files && dc.files[0] ? dc.files[0].name + ' ' + dc.files[0].size + 'bytes' : 'none';
-                  return {file_area: box ? t(box) : '', errors: errs, input_file: f};
+                  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+                  const btns = [...document.querySelectorAll('button, input[type=submit], a[role=button]')].filter(vis)
+                    .map(e => (e.innerText || e.value || '').replace(/\\s+/g, ' ').trim().slice(0, 20)).filter(x => /保存|登録|更新|変更|確認|OK|はい/.test(x)).slice(0, 8);
+                  const notes = [...document.querySelectorAll('p, li, span, div, dialog, [role=dialog]')].filter(e => vis(e) && e.children.length === 0)
+                    .map(t).filter(x => /エラー|必須|入力してください|できません|失敗|保存しました|更新しました|確認してください|大きすぎ|形式/.test(x)).slice(0, 8);
+                  return {file_area: box ? t(box) : '', errors: errs, input_file: f, buttons: btns, notices: notes, url: location.pathname};
                 }"""))
         except Exception as e:  # 診断の失敗で本処理のエラーを隠さない
             return f"取得できませんでした: {e}"
