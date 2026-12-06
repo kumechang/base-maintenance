@@ -346,3 +346,29 @@ def test_yahoo_refresh_auto_skips_unchanged_content_and_updates_changed_content(
     assert cli.main(argv + ["--auto"]) == 0
     replaced = [c for c in calls if c[0] == "replace"]
     assert [c[1] for c in replaced] == ["999", "888"]  # ファッションと全件(全件にも1店舗増えた)。嗜好品・食品などは変わらない
+
+
+def test_items_with_ids_reads_only_those_items_with_description(monkeypatch, capsys):
+    from contextlib import contextmanager
+
+    read = []
+
+    class FakeClient:
+        def list_items(self):
+            raise AssertionError("ids 指定のときは一覧ページを巡らない")
+
+        def read_item(self, item_id):
+            read.append(item_id)
+            return {"id": item_id, "public": True, "price": "1000", "stock": "9", "images": 1, "categories": ["地域別"],
+                    "title": f"商品{item_id}", "file_area": "f.csv", "description": f"説明{item_id}"}
+
+    @contextmanager
+    def fake_session(s3_):
+        yield FakeClient()
+
+    monkeypatch.setattr(cli, "base_session", fake_session)
+    monkeypatch.setattr(cli, "pause", lambda *_: None)
+    monkeypatch.setattr(cli.boto3, "client", lambda *_: None)
+    assert cli.main(["items", "--category", "ids:11, 22"]) == 0
+    out = capsys.readouterr().out
+    assert read == ["11", "22"] and "説明11" in out and "説明22" in out

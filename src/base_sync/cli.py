@@ -389,7 +389,12 @@ def cmd_ls(args) -> int:
 def cmd_items(args) -> int:
     """BASE の商品一覧を読む(読み取りのみ)。--category を指定すると、そのカテゴリの商品だけ詳細(説明文・価格・公開状態)を出す。"""
     with base_session(boto3.client("s3")) as client:
-        items = client.list_items()
+        if args.category.startswith("ids:"):  # 商品IDを指定して、その商品だけ読む(一覧ページを巡らないので速い)
+            items = [{"id": x.strip()} for x in args.category[4:].split(",") if x.strip()]
+            args.category = ""
+            args.detail = True
+        else:
+            items = client.list_items()
         print(f"商品一覧: {len(items)} 件")
         shown = 0
         for it in items:
