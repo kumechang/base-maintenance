@@ -510,3 +510,30 @@ def test_region_refresh_refuses_item_that_is_not_that_region(monkeypatch, tmp_pa
     p.write_text("region,base_item_id,file_stem,slug,price\n関東,999,法人名簿_関東地方,kanto,rate:0.7/100\n", encoding="utf-8")
     assert cli.main(argv + ["--item", "関東", "--force"]) == 1
     assert "関東地方の商品ではないようです" in capsys.readouterr().out and calls == []
+
+
+def test_region_refresh_stops_at_first_product_when_login_has_no_write_permission(monkeypatch, tmp_path, capsys):
+    from contextlib import contextmanager
+
+    from base_sync.base_client import LoginError
+
+    s3, calls, argv, _ = _region_env(monkeypatch, tmp_path)
+    seen = []
+
+    class RejectingClient:
+        def read_item(self, item_id):
+            return {"id": item_id, "title": "関東地方　法人名簿データ(CSVデータ/約300件)" if item_id == "111" else "近畿地方　法人名簿データ(CSVデータ/約200件)",
+                    "price": "1000", "categories": ["地域別"], "description": ""}
+
+        def replace_file(self, item_id, path, name):
+            seen.append(item_id)
+            raise LoginError("BASE が保存を拒否しました(HTTP 403)")
+
+    @contextmanager
+    def fake_session(s3_):
+        yield RejectingClient()
+
+    monkeypatch.setattr(cli, "base_session", fake_session)
+    assert cli.main(argv + ["--force"]) == 1
+    assert seen == ["111"] and "HTTP 403" in capsys.readouterr().out  # 2商品目(近畿)には進まない
+    assert ".base-sync/state.json" not in s3.objs

@@ -212,6 +212,10 @@ class BaseClient:
         self._idle()
         if p.get_by_text(upload_name, exact=False).count() == 0:
             self.dump(f"item-{item_id}-verify-failed")
+            if any(x.startswith(("PUT ", "POST ")) and "/items/" in x and x.rsplit(" ", 1)[-1] in ("401", "403") for x in posts):
+                # 画面の読み取りはできても、保存の通信だけが拒否されている = ログインセッションの書き込み権限が切れている
+                raise LoginError(f"商品 {item_id}: BASE が保存を拒否しました(HTTP 403)。ログインセッションの書き込み権限が切れています。"
+                                 f"手元で `python -m base_sync login-local --upload` をやり直してください(保存時の通信: {posts[:4]})")
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした"
                             f"(保存時の通信: {posts[:8]} / 入力エラーの欄: {invalid} / 保存直後の画面: {url_after_save} {after_save} / 再読み込み後: {self._upload_diagnostics()})")
 
