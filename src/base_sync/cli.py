@@ -750,6 +750,234 @@ def cmd_segment_stats(args) -> int:
     return 0
 
 
+def cmd_segment_refresh(args) -> int:
+    """新しい括りの商品(複数モール出店企業・人気ストア・自社サイトあり・地方×ジャンル)を、最新のデータから作って登録/差し替える。
+
+    config/segments.csv の定義に従う。BASE にまだ無い商品は新規登録(公開・在庫99・サンプル上から5件)し、商品IDを状態ファイルに記録する。
+    登録済みの商品は、データ(ZIP)・商品画像・商品名・価格・説明文を差し替える。価格は既定で 件数×0.7円(100円単位で切り捨て)。
+    """
+    import hashlib
+
+    from .base_client import ExistingItemError
+    from .images import ImageSpec, render_all
+    from .products import ProductError, acquired_date, approx_count, make_sample_csv, publish_sample, sample_url
+    from .regions import load_sources, price_rule, title_count
+    from .s3 import S3Object
+    from .segments import (REGION_SLUGS, SegmentSpec, attach_yahoo_full, build_multimall, build_ownsite, build_popular,
+                           build_region_genre, file_stem, genre_slug, load_segment_specs, product_description, product_title,
+                           read_mall, read_yahoo_full, region_genre_counts, title_prefix, write_segment_csv)
+    from .yahoo import load_groups, make_zip
+
+    s3, bucket, _rows, state = setup()
+    try:
+        specs = load_segment_specs(args.segments)
+        sources = load_sources(args.sources)
+        groups = load_groups(args.groups)
+    except ProductError as e:
+        print(f"エラー: {e}")
+        return 2
+    yahoo_label = next((x.label for x in sources if "yahoo" in x.s3_key.lower()), "")
+    if not yahoo_label:
+        print("エラー: region_sources.csv に Yahoo の取得元がありません")
+        return 2
+    objs = []
+    for key in [x.s3_key for x in sources] + [args.full_key]:
+        obj = find_latest(s3, bucket, MappingRow(key, "0", PurePosixPath(key).name))
+        if obj is None:
+            print(f"エラー: S3 に見つかりません: {key}")
+            return 2
+        objs.append(obj)
+    sig = S3Object("segments", hashlib.sha256("|".join(f"{o.key}:{o.etag}" for o in objs).encode()).hexdigest()[:32],
+                   sum(o.size for o in objs), max(o.last_modified for o in objs))
+
+    def item_id_of(slug: str, spec: SegmentSpec | None = None) -> str:
+        rec = state.registered.get(f"segment:{slug}")
+        return str(rec["base_item_id"]) if rec else (spec.base_item_id if spec else "")
+
+    registered_slugs = [k.split(":", 1)[1] for k in state.registered if k.startswith("segment:")]
+    if args.check:  # 定期実行の最初の確認: S3 の更新有無と、未登録の商品の有無だけを見る(ダウンロードも BASE も触らない)
+        pending = any(not item_id_of(sp.slug, sp) for sp in specs if sp.kind != "region_genre") \
+            or (any(sp.kind == "region_genre" for sp in specs) and not any(x.startswith("rg_") for x in registered_slugs)) \
+            or any(args.force or not state.is_current(item_id_of(x), sig) for x in registered_slugs)
+        print(f"差し替え/登録が必要な可能性: {'あり' if pending else 'なし'}(S3 のファイル {len(objs)} 件)")
+        gh_output("pending", "1" if pending else "0")
+        return 0
+
+    dates = [(src.label, acquired_date(o.last_modified).strftime("%Y.%m.%d")) for src, o in zip(sources, objs)]
+    yahoo_date = next(d for lb, d in dates if lb == yahoo_label)
+    errors: list[str] = []
+    out_dir = Path(args.out)
+    sample_bucket, sample_region = sample_config()
+    with tempfile.TemporaryDirectory(prefix="base-segments-") as work:
+        malls: dict = {}
+        full: dict = {}
+        for i, (label, o) in enumerate(zip([x.label for x in sources] + ["__full__"], objs)):
+            local = Path(work) / f"f{i}.csv"
+            download(s3, bucket, o, str(local))
+            try:
+                if label == "__full__":
+                    full = read_yahoo_full(local)
+                else:
+                    malls[label] = read_mall(label, local, groups if label == yahoo_label else None)
+            except ProductError as e:
+                print(f"エラー: {e}")
+                return 2
+            local.unlink()  # 大きな元ファイルは不要になったので消す
+        yahoo = malls[yahoo_label]
+        joined = attach_yahoo_full(yahoo, full)
+        print(f"Yahoo 店舗 {len(yahoo):,}(詳細版につながった店舗 {joined:,}) / " + " / ".join(f"{k} {len(v):,}" for k, v in malls.items() if k != yahoo_label))
+
+        # 作る商品の一覧: (識別子, 種類, 定義, データ, 地方, ジャンル)
+        plans = []
+        for sp in specs:
+            if sp.kind == "multimall":
+                plans.append((sp, sp.slug, build_multimall(malls), "", ""))
+            elif sp.kind == "popular":
+                plans.append((sp, sp.slug, build_popular(yahoo, int(sp.params.get("min_count", "300")), float(sp.params.get("min_avg", "4.0"))), "", ""))
+            elif sp.kind == "ownsite":
+                plans.append((sp, sp.slug, build_ownsite(yahoo), "", ""))
+            else:
+                min_stores = int(sp.params.get("min_stores", "2000"))
+                counts = region_genre_counts(yahoo)
+                for (region, genre), c in sorted(counts.items(), key=lambda kv: (list(REGION_SLUGS).index(kv[0][0]), -kv[1])):
+                    slug = genre_slug(region, genre)
+                    if c >= min_stores or item_id_of(slug):  # 基準以上の組み合わせ、または登録済みの商品(基準を割っても更新は続ける)
+                        plans.append((sp, slug, build_region_genre(yahoo, region, genre), region, genre))
+        if args.item:
+            plans = [pl for pl in plans if args.item in (pl[1], item_id_of(pl[1], pl[0]))]
+            if not plans:
+                print(f"エラー: {args.item} に当てはまる商品がありません(識別子 または 商品ID)")
+                return 2
+        csv_dir = Path(work) / "csv"
+        zip_dir = Path(work) / "zip"
+        csv_dir.mkdir(); zip_dir.mkdir()
+        runs = []
+        new_count = 0
+        for sp, slug, data, region, genre in plans:
+            item_id = item_id_of(slug, sp)
+            if data.n == 0:
+                errors.append(f"{slug}: 該当する店舗がありません")
+                print(f"FAIL  {slug}: 該当する店舗がありません")
+                continue
+            path = csv_dir / f"{slug}.csv"
+            write_segment_csv(path, data)
+            h = hashlib.sha256(path.read_bytes())
+            h.update(f"|{sp.price}".encode())
+            fp = h.hexdigest()
+            if item_id and not args.force and state.is_current(item_id, sig):
+                print(f"SKIP  {slug}(商品 {item_id}): 反映済み")
+                continue
+            if item_id and args.auto and not args.force and state.fingerprint(item_id) == fp:
+                state.mark_done(item_id, sig, fingerprint=fp)
+                print(f"SKIP  {slug}(商品 {item_id}): S3 のファイルは更新されましたが、データの中身は前回と同じです")
+                continue
+            if not item_id:
+                if new_count >= args.max_new:
+                    print(f"WAIT  {slug}: 1回の新規登録は {args.max_new} 商品までなので、次回に回します")
+                    continue
+                new_count += 1
+            n = approx_count(data.n)
+            fixed, rate = price_rule(sp.price)
+            price = fixed if fixed is not None else n * rate[0] // rate[1] // rate[2] * rate[2]
+            if price < 100:
+                errors.append(f"{slug}: 価格が¥{price} になります(約{n:,}件)")
+                print(f"FAIL  {slug}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
+                continue
+            stem = file_stem(sp.kind, region, genre)
+            date_dot = max(d for _, d in dates) if sp.kind == "multimall" else yahoo_date
+            date8 = date_dot.replace(".", "")
+            upload_name = f"{stem}_{date8}.zip"
+            zpath = zip_dir / upload_name
+            make_zip(path, zpath, f"{stem}_{date8}.csv")
+            sample_name = f"sample_seg_{slug}.csv"
+            sample_path = Path(work) / sample_name
+            make_sample_csv(path, sample_path, 5)
+            link = sample_url(sample_bucket, sample_region, sample_name)
+            title = product_title(sp.kind, n, region, genre)
+            desc = product_description(sp.kind, n, dates if sp.kind == "multimall" else [(yahoo_label, yahoo_date)], data, link, sp.params,
+                                       region, genre, [x.label for x in sources])
+            label = {"multimall": ("複数モール", "Yahoo・カラーミー・au PAY 出店企業"), "popular": ("Yahoo!ショッピング", "人気ストア"),
+                     "ownsite": ("Yahoo!ショッピング", "自社サイトあり"), "region_genre": ("Yahoo!ショッピング", f"{region} × {genre}")}[sp.kind]
+            chips = tuple(data.detail.get("subs", [])) if sp.kind == "region_genre" else ()
+            runs.append(dict(sp=sp, slug=slug, item_id=item_id, n=n, price=price, rows=data.n, upload_name=upload_name, zpath=zpath, title=title,
+                             desc=desc, sample_name=sample_name, sample_path=sample_path, link=link, fp=fp, region=region, genre=genre,
+                             image=ImageSpec(f"{slug}.png", "", label[1], "", f"約{n:,}件", price, "CSV", "modern", label[0], date_dot, sp.theme, chips)))
+        if not runs:
+            return 1 if errors else 0
+        # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
+        render_all([r["image"] for r in runs], out_dir / "images")
+        print(f"対象 {len(runs)} 商品(新規 {sum(1 for r in runs if not r['item_id'])} / 差し替え {sum(1 for r in runs if r['item_id'])})")
+        if not args.dry_run:
+            for r in runs:
+                try:
+                    publish_sample(s3, sample_bucket, r["sample_name"], r["sample_path"], r["link"])
+                except Exception as e:
+                    print(f"FAIL  サンプルデータの公開に失敗({r['slug']}): {e}")
+                    return 1
+            print(f"OK    サンプルデータを公開しました({len(runs)} 件。上から5件)")
+        shown_desc: set = set()
+        try:
+            with base_session(s3) as client:
+                for r in runs:
+                    sp, slug, item_id, price, n = r["sp"], r["slug"], r["item_id"], r["price"], r["n"]
+                    try:
+                        size = f"ファイル {r['upload_name']}({r['zpath'].stat().st_size:,} bytes)"
+                        image = out_dir / "images" / f"{slug}.png"
+                        if not item_id:
+                            print(f"{'DRY  ' if args.dry_run else 'NEW  '} {slug}: 新規登録 / {r['rows']:,}行 → 約{n:,}件 / {size} / ¥{price:,} / 公開 / カテゴリ {sp.category or 'なし'}")
+                            print(f"        商品名: {r['title']}")
+                            if args.dry_run:
+                                if sp.kind not in shown_desc:
+                                    shown_desc.add(sp.kind)
+                                    print("        説明文(この種類の最初の1商品だけ表示):")
+                                    for ln in r["desc"].splitlines():
+                                        print(f"          {ln}")
+                                continue
+                            item_id = client.create_digital_item(title=r["title"], description=r["desc"], price=price, stock=99, image_path=image,
+                                                                 file_path=r["zpath"], upload_name=r["upload_name"], publish=True, category=sp.category)
+                            client.verify_item(item_id, title=r["title"], price=price, upload_name=r["upload_name"], description=r["desc"],
+                                               category=sp.category, public=True)
+                            state.mark_registered(f"segment:{slug}", item_id, s3_key=obj_key_summary(objs), s3_etag=sig.etag)
+                            state.mark_done(item_id, sig, fingerprint=r["fp"])
+                            print(f"OK    {slug}: 新規登録しました(商品ID {item_id})")
+                            pause(2)
+                            continue
+                        cur = client.read_item(item_id)
+                        if not cur["title"].startswith(title_prefix(sp.kind, r["region"], r["genre"])):
+                            raise ProductError(f"商品 {item_id} は {slug} の商品ではないようです: {cur['title']!r}")
+                        old_n = title_count(cur["title"])
+                        if old_n and not args.force and not (old_n * 0.5 <= n <= old_n * 3):
+                            raise ProductError(f"件数が今の約{old_n:,}件から約{n:,}件に大きく変わります。取得元のデータが欠けていないか確認し、問題なければ force で実行してください")
+                        print(f"{'DRY  ' if args.dry_run else 'PLAN '} {slug}(商品 {item_id}): {r['rows']:,}行 → 約{n:,}件 / {size} / ¥{str(cur['price']).replace(',', '')} → ¥{price:,}")
+                        print(f"        商品名: {cur['title']} → {r['title']}")
+                        if args.dry_run:
+                            continue
+                        client.replace_file(item_id, r["zpath"], r["upload_name"])
+                        client.update_item(item_id, description=r["desc"], title=r["title"], price=price, image_path=image)
+                        client.verify_item(item_id, title=r["title"], price=price, upload_name=r["upload_name"], description=r["desc"])
+                        state.mark_done(item_id, sig, fingerprint=r["fp"])
+                        print(f"OK    {slug}(商品 {item_id}): データ・商品画像・商品名・価格・説明文を差し替えました")
+                        pause(2)
+                    except LoginError:  # ログインの問題は全商品に共通なので、1商品目で止める(外側で処理)
+                        raise
+                    except ExistingItemError as e:
+                        errors.append(f"{slug}: 同名の商品が既に BASE にあります")
+                        print(f"FAIL  {slug}: 同名の商品が既に BASE にあります({e})。config/segments.csv の base_item_id に書いてください")
+                    except Exception as e:  # 1商品の失敗で他の商品を止めない
+                        errors.append(f"{slug}: {e}")
+                        print(f"FAIL  {slug}(商品 {item_id or '新規'}): {e}")
+        except LoginError as e:
+            print(f"FAIL  {e}")
+            return 1
+    if args.dry_run:
+        print("dry-run: BASE には何も変更しません")
+    return 1 if errors else 0
+
+
+def obj_key_summary(objs) -> str:
+    return ",".join(o.key for o in objs)
+
+
 def cmd_region_refresh(args) -> int:
     """地方別の商品(config/regions.csv)を、複数モール(config/region_sources.csv)の最新の CSV から作り直して差し替える。
 
@@ -1006,6 +1234,20 @@ def main(argv: list[str] | None = None) -> int:
     ys.add_argument("--groups", default="config/yahoo_groups.csv")
     ys.add_argument("--detail", default="", help="第2階層の内訳を見たい第1階層の名前(半角カンマ区切り。例: ドリンク、水、お酒,アルコール用品)")
     ys.set_defaults(func=cmd_yahoo_stats)
+
+    sf = sub.add_parser("segment-refresh", help="新しい括りの商品(複数モール・人気ストア・自社サイト・地方×ジャンル)を作って登録/差し替える")
+    sf.add_argument("--segments", default="config/segments.csv")
+    sf.add_argument("--sources", default="config/region_sources.csv")
+    sf.add_argument("--groups", default="config/yahoo_groups.csv")
+    sf.add_argument("--full-key", default="shops/yahoo/yahoo_full_latest.csv")
+    sf.add_argument("--out", default="segment_out")
+    sf.add_argument("--item", help="この識別子(または商品ID)の商品だけ処理する")
+    sf.add_argument("--max-new", type=int, default=40, help="1回の実行で新規登録する商品の上限")
+    sf.add_argument("--force", action="store_true", help="反映済みでも、件数が大きく変わっても実行する")
+    sf.add_argument("--dry-run", action="store_true", help="BASE は読み取りのみ。登録/差し替え内容の確認だけ行う")
+    sf.add_argument("--auto", action="store_true", help="定期実行用: データの中身が前回と同じ商品は BASE を触らない")
+    sf.add_argument("--check", action="store_true", help="定期実行の最初の確認: 更新の有無だけ見て pending=0/1 を出力")
+    sf.set_defaults(func=cmd_segment_refresh)
 
     sg = sub.add_parser("segment-stats", help="新しい括り(複数モール・人気ストア・自社サイト・地方×ジャンル)の件数を数える(読み取りのみ)")
     sg.add_argument("--sources", default="config/region_sources.csv")
