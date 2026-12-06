@@ -1093,7 +1093,8 @@ def cmd_region_refresh(args) -> int:
             link = sample_url(sample_bucket, sample_region, sample_name)
             title = region_title(t.region, n)
             desc = build_description(t.region, n, dates, [s.label for s in sources], part["columns"], prefs, link)
-            specs.append(ImageSpec(f"{t.base_item_id}.png", "地域別", f"{t.region}地方", "、".join(prefs), f"約{n:,}件", price, "CSVデータ"))
+            specs.append(ImageSpec(f"{t.base_item_id}.png", "", "地域別 法人名簿データ", "", f"約{n:,}件", price, "CSV", "modern",
+                                   f"{t.region}地方", date_dot, "ana", tuple(prefs), "対象エリア", "都道府県"))
             plans.append(dict(t=t, part=part, n=n, price=price, file_path=file_path, upload_name=upload_name, title=title, desc=desc,
                               sample_name=sample_name, sample_path=sample_path, link=link))
         # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
