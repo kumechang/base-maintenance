@@ -190,13 +190,16 @@ class BaseClient:
         self._click_save()
         self._idle()
         p.wait_for_timeout(1500)
+        after_save = self._upload_diagnostics()  # 保存した直後の画面(検証に失敗したときの原因調べ用)
+        url_after_save = p.url
 
         # 検証: 再読み込みして、保存済みファイル名が表示されていること
         p.goto(url, wait_until="domcontentloaded")
         self._idle()
         if p.get_by_text(upload_name, exact=False).count() == 0:
             self.dump(f"item-{item_id}-verify-failed")
-            raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした")
+            raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした"
+                            f"(保存直後の画面: {url_after_save} {after_save} / 再読み込み後: {self._upload_diagnostics()})")
 
     def _upload_diagnostics(self) -> str:
         """アップロードが終わらないときの原因調べ用: ファイル欄の文字と、エラーらしい表示の文字(商品の情報は含まない)。"""
