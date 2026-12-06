@@ -70,24 +70,34 @@ def read_mall(label: str, path: Path, groups: dict[str, str] | None = None) -> d
     return stores
 
 
+def store_key(url: str) -> str:
+    """店舗URLから店舗ID(URL の最初のパス部分。例 https://store.shopping.yahoo.co.jp/abc/info.html → abc)。小文字にそろえる。"""
+    from urllib.parse import urlparse
+
+    u = urlparse((url or "").strip())
+    path = u.path.strip("/")
+    return (path.split("/")[0] if path else u.netloc).lower()
+
+
 def read_yahoo_full(path: Path) -> dict[str, dict]:
-    """yahoo_full の店舗ごとの詳細(url → 列)。評価・関連サイト・発見日など。"""
+    """yahoo_full の店舗ごとの詳細(店舗ID → 列)。評価・関連サイト・発見日など。店舗ID は seller_id と url の両方から引けるようにする。"""
     enc = _detect_encoding(path)
     out: dict[str, dict] = {}
     with open(path, encoding=enc, newline="") as f:
         reader = csv.DictReader(f)
         for r in reader:
             r = {(k or "").strip(): (v or "").strip() for k, v in r.items()}
-            if r.get("url"):
-                out[r["url"]] = r
+            for key in (r.get("seller_id", "").lower(), store_key(r.get("url", ""))):
+                if key:
+                    out.setdefault(key, r)
     return out
 
 
 def attach_yahoo_full(stores: dict[str, Store], full: dict[str, dict]) -> int:
-    """Yahoo の店舗に yahoo_full の詳細をつなぐ。つながった店舗数を返す。"""
+    """Yahoo の店舗に yahoo_full の詳細をつなぐ(店舗IDで)。つながった店舗数を返す。"""
     n = 0
     for url, st in stores.items():
-        r = full.get(url)
+        r = full.get(store_key(url))
         if r is not None:
             st.extra = r
             n += 1
@@ -130,7 +140,9 @@ def stats_lines(malls: dict[str, dict[str, Store]], yahoo_label: str, full: dict
     out: list[str] = []
     yahoo = malls[yahoo_label]
     joined = attach_yahoo_full(yahoo, full)
-    out.append(f"■ Yahoo 店舗 {len(yahoo):,}(詳細版 {len(full):,} 店舗のうち URL でつながった店舗 {joined:,})")
+    out.append(f"■ Yahoo 店舗 {len(yahoo):,}(詳細版 {len(full):,} 件のうち店舗IDでつながった店舗 {joined:,})")
+    if joined < len(yahoo) * 0.9:  # つながらないときの原因調べ用: 公開されている店舗URL・店舗IDの形だけ
+        out.append(f"  (確認用)yahoo_latest の URL 例: {[u for u in list(yahoo)[:2]]} / 詳細版の店舗ID 例: {list(full)[:2]}")
     for label, stores in malls.items():
         nopref = sum(1 for s in stores.values() if s.pref is None)
         out.append(f"  {label}: 店舗 {len(stores):,} / 会社名の種類 {len({normalize_company(s.name) for s in stores.values()}):,} / 都道府県を判定できない {nopref:,}")
