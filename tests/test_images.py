@@ -97,3 +97,10 @@ def test_unknown_theme_is_rejected(tmp_path):
     f.write_text("filename,category,name,price,template,source,theme\nx.png,,n,1000,modern,ANA Mall,pink\n", encoding="utf-8")
     with pytest.raises(ImageSpecError, match="theme"):
         load_specs(str(f))
+
+
+def test_three_or_more_area_lines_are_shrunk_so_they_do_not_overlap_the_kind_heading():
+    two = render_html(ImageSpec("a.png", "地域別", "中国地方", "岡山県、広島県、鳥取県、島根県、山口県", "約3,000件", 2000))
+    nine = render_html(ImageSpec("b.png", "地域別", "中部地方", "新潟県、富山県、石川県、福井県、山梨県、長野県、岐阜県、静岡県、愛知県", "約10,000件", 7000))
+    assert ".areas{left:328px;top:338px;font-size:49px;font-weight:300;line-height:88px}" in two  # 2行までは従来どおり
+    assert ".areas{left:328px;top:292px;font-size:44px;font-weight:300;line-height:76px}" in nine  # 3行: 292 + 76×3 = 520 < 見出しの 538

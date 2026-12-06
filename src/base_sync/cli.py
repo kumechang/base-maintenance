@@ -9,6 +9,7 @@
   python -m base_sync register [--dry-run] [--publish]  # 商品を BASE に新規登録(既定は非公開)
   python -m base_sync sample [--rows 5]     # CSV の個人情報を伏せた見本を表示(元の値は出力しない)
   python -m base_sync images [--spec config/images.csv] [--out images]  # 商品画像(PNG)を生成
+  python -m base_sync region-refresh [--dry-run] [--auto]  # 地方別の商品を、複数モールの最新データで差し替え
 """
 from __future__ import annotations
 
@@ -703,6 +704,171 @@ def cmd_yahoo_refresh(args) -> int:
     return 1 if errors else 0
 
 
+def cmd_region_refresh(args) -> int:
+    """地方別の商品(config/regions.csv)を、複数モール(config/region_sources.csv)の最新の CSV から作り直して差し替える。
+
+    各モールの CSV を住所の都道府県で地方に分け、1店舗 = 1行の1つの CSV(取得元・都道府県の列つき)にまとめる。
+    価格は件数×0.7円(100円単位で切り捨て)が既定。商品名・説明文・商品画像・データ(ZIP)・価格を差し替える。
+    """
+    import hashlib
+
+    from .images import ImageSpec, render_all
+    from .products import ProductError, acquired_date, approx_count, make_sample_csv, publish_sample, sample_url
+    from .regions import (REGIONS, build_description, build_regions, load_region_products, load_sources, price_rule,
+                          region_title, title_count)
+    from .s3 import S3Object
+    from .yahoo import make_zip
+
+    s3, bucket, _rows, state = setup()
+    try:
+        sources = load_sources(args.sources)
+        targets = load_region_products(args.products)
+    except ProductError as e:
+        print(f"エラー: {e}")
+        return 2
+    if args.item:
+        targets = [t for t in targets if args.item in (t.base_item_id, t.region)]
+        if not targets:
+            print(f"エラー: {args.item} は {args.products} にありません(商品ID または地方名)")
+            return 2
+    objs = []
+    for src in sources:
+        obj = find_latest(s3, bucket, MappingRow(src.s3_key, "0", PurePosixPath(src.s3_key).name))
+        if obj is None:
+            print(f"エラー: S3 に見つかりません: {src.s3_key}({src.label})")
+            return 2
+        objs.append(obj)
+    # 取得元(複数)をまとめて「1つの更新」として扱う。どれか1つでも S3 のファイルが変われば、この値が変わる
+    sig = S3Object("regions", hashlib.sha256("|".join(f"{o.key}:{o.etag}" for o in objs).encode()).hexdigest()[:32],
+                   sum(o.size for o in objs), max(o.last_modified for o in objs))
+    todo = [t for t in targets if args.force or not state.is_current(t.base_item_id, sig)]
+    if args.check:  # 定期実行の最初の確認: S3 の更新有無だけを見て(ダウンロードも BASE も触らない)、重い準備が要るかを GitHub Actions に伝える
+        print(f"差し替えが必要な可能性のある商品: {len(todo)} 件(取得元 {len(objs)} 件の S3 ファイル)")
+        gh_output("pending", "1" if todo else "0")
+        return 0
+    for t in targets:
+        if t not in todo:
+            print(f"SKIP  {t.region}地方(商品 {t.base_item_id}): 反映済み")
+    if not todo:
+        return 0
+    dates = [(src.label, acquired_date(o.last_modified).strftime("%Y.%m.%d")) for src, o in zip(sources, objs)]
+    errors: list[str] = []
+    out_dir = Path(args.out)
+    sample_bucket, sample_region = sample_config()
+    with tempfile.TemporaryDirectory(prefix="base-region-") as work:
+        files = []
+        for i, (src, obj) in enumerate(zip(sources, objs)):
+            local = Path(work) / f"src{i}.csv"
+            download(s3, bucket, obj, str(local))
+            files.append((src.label, local))
+        try:
+            built = build_regions(files, Path(work) / "csv")
+        except ProductError as e:
+            print(f"エラー: {e}")
+            return 2
+        for _, local in files:
+            local.unlink()  # 大きな元ファイルは不要になったので消す
+        unmapped = built.pop("_unmapped")
+        total = sum(r["rows"] for r in built.values())
+        print(f"取得元 {len(sources)} 件 → 地方別に {total:,} 店舗(" + " / ".join(f"{r} {built[r]['rows']:,}" for r in REGIONS if r in built) + ")")
+        if unmapped:
+            print("住所から都道府県を判定できず、載せなかった店舗: " + " / ".join(f"{k} {v:,}" for k, v in unmapped.items()))
+        fps: dict[str, str] = {}
+        for t in todo:
+            part = built.get(t.region)
+            if part:
+                h = hashlib.sha256()
+                with open(part["path"], "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                h.update(f"|{t.price}".encode())
+                fps[t.region] = h.hexdigest()
+        if args.auto and not args.force:
+            unchanged = [t for t in todo if fps.get(t.region) and state.fingerprint(t.base_item_id) == fps[t.region]]
+            for t in unchanged:
+                state.mark_done(t.base_item_id, sig, fingerprint=fps[t.region])
+                print(f"SKIP  {t.region}地方(商品 {t.base_item_id}): S3 のファイルは更新されましたが、データの中身は前回と同じです")
+            todo = [t for t in todo if t not in unchanged]
+            if not todo:
+                return 0
+        date8 = max(d for _, d in dates).replace(".", "")
+        date_dot = max(d for _, d in dates)
+        plans = []
+        specs = []
+        for t in todo:
+            part = built.get(t.region)
+            if not part:
+                errors.append(f"{t.region}: データに該当する店舗がありません")
+                print(f"FAIL  {t.region}地方: データに該当する店舗がありません")
+                continue
+            n = approx_count(part["rows"])
+            fixed, rate = price_rule(t.price)
+            price = fixed if fixed is not None else n * rate[0] // rate[1] // rate[2] * rate[2]
+            if price < 100:
+                errors.append(f"{t.region}: 価格が¥{price} になります(約{n:,}件)")
+                print(f"FAIL  {t.region}地方: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
+                continue
+            prefs = [p for p in REGIONS[t.region] if p in part["prefs"]]
+            upload_name = f"{t.file_stem}_{date8}.zip"
+            file_path = Path(work) / "zip" / upload_name
+            file_path.parent.mkdir(exist_ok=True)
+            make_zip(part["path"], file_path, f"{t.file_stem}_{date8}.csv")
+            sample_name = f"sample_region_{t.slug}.csv"
+            sample_path = Path(work) / sample_name
+            make_sample_csv(part["path"], sample_path, 5)
+            link = sample_url(sample_bucket, sample_region, sample_name)
+            title = region_title(t.region, n)
+            desc = build_description(t.region, n, dates, [s.label for s in sources], part["columns"], prefs, link)
+            specs.append(ImageSpec(f"{t.base_item_id}.png", "地域別", f"{t.region}地方", "、".join(prefs), f"約{n:,}件", price, "CSVデータ"))
+            plans.append(dict(t=t, part=part, n=n, price=price, file_path=file_path, upload_name=upload_name, title=title, desc=desc,
+                              sample_name=sample_name, sample_path=sample_path, link=link))
+        # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
+        render_all(specs, out_dir / "images")
+        print(f"データ取得日 {' / '.join(f'{m} {d}' for m, d in dates)} / 対象 {len(plans)} 商品")
+        if not args.dry_run:
+            for pl in plans:
+                try:
+                    publish_sample(s3, sample_bucket, pl["sample_name"], pl["sample_path"], pl["link"])
+                    print(f"OK    サンプルデータを公開しました(上から5件): {pl['link']}")
+                except Exception as e:
+                    print(f"FAIL  サンプルデータの公開に失敗: {e}")
+                    return 1
+        try:
+            with base_session(s3) as client:
+                for pl in plans:
+                    t, part, n, price = pl["t"], pl["part"], pl["n"], pl["price"]
+                    try:
+                        cur = client.read_item(t.base_item_id)
+                        if not cur["title"].startswith(f"{t.region}地方") or not any("地域別" in c for c in cur["categories"]):
+                            raise ProductError(f"商品 {t.base_item_id} は{t.region}地方の商品ではないようです: {cur['title']!r}")
+                        old_n = title_count(cur["title"])
+                        if old_n and not args.force and not (old_n * 0.5 <= n <= old_n * 3):
+                            raise ProductError(f"件数が今の約{old_n:,}件から約{n:,}件に大きく変わります。取得元のデータが欠けていないか確認し、問題なければ force で実行してください")
+                        old_price = str(cur["price"]).replace(",", "")
+                        mall_counts = " / ".join(f"{m} {c:,}" for m, c in part["malls"].items())
+                        print(f"{'DRY  ' if args.dry_run else 'PLAN '} {t.region}地方(商品 {t.base_item_id}): 店舗 {part['rows']:,}({mall_counts}) → 約{n:,}件 / "
+                              f"ファイル {pl['upload_name']}({pl['file_path'].stat().st_size:,} bytes) / ¥{old_price} → ¥{price:,}")
+                        print(f"        商品名: {cur['title']} → {pl['title']}")
+                        if args.dry_run:
+                            continue
+                        client.replace_file(t.base_item_id, pl["file_path"], pl["upload_name"])
+                        client.update_item(t.base_item_id, description=pl["desc"], title=pl["title"], price=price,
+                                           image_path=out_dir / "images" / f"{t.base_item_id}.png")
+                        client.verify_item(t.base_item_id, title=pl["title"], price=price, upload_name=pl["upload_name"], description=pl["desc"])
+                        state.mark_done(t.base_item_id, sig, fingerprint=fps.get(t.region, ""))
+                        print(f"OK    {t.region}地方(商品 {t.base_item_id}): データ・商品画像・商品名・価格・説明文を差し替えました")
+                        pause(2)
+                    except Exception as e:  # 1商品の失敗で他の商品を止めない
+                        errors.append(f"{t.region}: {e}")
+                        print(f"FAIL  {t.region}地方(商品 {t.base_item_id}): {e}")
+        except LoginError as e:
+            print(f"FAIL  {e}")
+            return 1
+    if args.dry_run:
+        print("dry-run: BASE には何も変更しません")
+    return 1 if errors else 0
+
+
 def cmd_sample(args) -> int:
     from .sample import sample_products
 
@@ -775,6 +941,17 @@ def main(argv: list[str] | None = None) -> int:
     yr.add_argument("--check", action="store_true", help="定期実行の最初の確認: S3 の更新有無だけ見て pending=0/1 を出力(ダウンロードも BASE も触らない)")
     yr.add_argument("--zip-to-s3", default="", metavar="PREFIX", help="BASE は触らず、ZIP を作って S3 のこの場所(非公開)に置くだけ。中身の確認用")
     yr.set_defaults(func=cmd_yahoo_refresh)
+
+    rr = sub.add_parser("region-refresh", help="地方別の商品を、Yahoo・カラーミー・au PAY などをまとめた最新のデータで差し替える")
+    rr.add_argument("--sources", default="config/region_sources.csv")
+    rr.add_argument("--products", default="config/regions.csv")
+    rr.add_argument("--out", default="region_out")
+    rr.add_argument("--item", help="この商品ID(または地方名)だけ処理する")
+    rr.add_argument("--force", action="store_true", help="反映済みでも、件数が大きく変わっても実行する")
+    rr.add_argument("--dry-run", action="store_true", help="BASE は読み取りのみ。差し替え内容の確認だけ行う")
+    rr.add_argument("--auto", action="store_true", help="定期実行用: S3 のファイルが更新されていても、データの中身が前回と同じ商品は BASE を触らない")
+    rr.add_argument("--check", action="store_true", help="定期実行の最初の確認: S3 の更新有無だけ見て pending=0/1 を出力(ダウンロードも BASE も触らない)")
+    rr.set_defaults(func=cmd_region_refresh)
 
     ys = sub.add_parser("yahoo-stats", help="Yahoo の CSV をグループ(= BASE の商品)に分けたときの行数・店舗数を数える")
     ys.add_argument("--key", default="shops/yahoo/yahoo_latest.csv")

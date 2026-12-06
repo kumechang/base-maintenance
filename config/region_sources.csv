@@ -1,0 +1,8 @@
+# 地方別の商品に使うデータの取得元。住所の都道府県で地方に分け、1つの CSV にまとめます。先頭が # の行は無視されます。
+# label : 取得元の表示名(CSV の「取得元」列と、説明文のモール名になります)
+# s3_key: S3 のキー(`<モール>_latest.csv` が常に最新)。列は URL・会社名（商号）・郵便番号・住所… の共通形式
+# モールを増やすときは、1行足すだけです(列に URL と 住所 があること)。
+label,s3_key
+Yahoo!ショッピング,shops/yahoo/yahoo_latest.csv
+カラーミーショップ,shops/colorme/colorme_latest.csv
+au PAY マーケット,shops/aupay/aupay_latest.csv

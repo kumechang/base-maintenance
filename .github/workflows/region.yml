@@ -1,0 +1,86 @@
+name: 地方別の商品(Yahoo・カラーミー・au PAY をまとめて差し替え)
+
+# Yahoo / カラーミー / au PAY のいずれかのデータ(S3)が更新されていたら、地方別の7商品を作り直して自動で入れ替える。
+# 更新がなければ数十秒で終わる。S3 のファイルが作り直されただけで、地方ごとのデータの中身が前回と同じなら、BASE は触らない。
+# 更新に失敗すると、この実行が失敗(赤)になり、GitHub から通知が来る。
+on:
+  # 自動実行(毎時57分 UTC。S3→BASE の差し替え(17分)・Yahoo の自動差し替え(47分)とずらす)は、dry-run での確認後に有効にする
+  # schedule:
+  #   - cron: "57 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "確認だけ(BASE は読み取りのみ。何も変更しない)"
+        type: boolean
+        default: true
+      force:
+        description: "反映済みでも、件数が大きく変わっても実行する"
+        type: boolean
+        default: false
+      item:
+        description: "この商品ID(または地方名。例: 関東)だけ処理する。空欄なら全部"
+        required: false
+
+# 同時に2つ走らせない(BASE 管理画面の同時操作や状態ファイルの競合を防ぐ)。他の差し替えとも同じグループ
+concurrency:
+  group: base-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  region:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      STATE_KEY: ${{ vars.STATE_KEY }}
+      SESSION_KEY: ${{ vars.SESSION_KEY }}
+      SAMPLE_BUCKET: ${{ vars.SAMPLE_BUCKET }}
+      SAMPLE_REGION: ${{ vars.SAMPLE_REGION }}
+      MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+
+      # 1) 定期実行のときは、S3 の更新の有無だけ確認(ダウンロードも BASE も触らない・数秒)
+      - name: 更新の確認
+        id: check
+        if: github.event_name == 'schedule'
+        run: python -m base_sync region-refresh --check
+
+      # 2) 更新があるとき(手動実行のときは常に)だけ、ブラウザとフォントを用意して差し替える
+      - name: Playwright のブラウザをインストール
+        if: github.event_name != 'schedule' || steps.check.outputs.pending != '0'
+        run: python -m playwright install --with-deps chromium
+
+      - name: 日本語フォントをインストール
+        if: github.event_name != 'schedule' || steps.check.outputs.pending != '0'
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+
+      # 店舗の情報(会社名・連絡先など)はログに出さない。出すのは件数・商品名・ファイル名だけ。
+      - name: 差し替え
+        if: github.event_name != 'schedule' || steps.check.outputs.pending != '0'
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
+          ITEM: ${{ inputs.item }}
+        run: |
+          args=()
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then args+=(--auto); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ "$FORCE" = "true" ]; then args+=(--force); fi
+          if [ -n "$ITEM" ]; then args+=(--item "$ITEM"); fi
+          python -m base_sync region-refresh "${args[@]}"

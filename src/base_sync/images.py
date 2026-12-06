@@ -253,6 +253,8 @@ def render_html(s: ImageSpec) -> str:
     area_html = "<br>".join(e(ln) for ln in lines)
     cat_size = _fit(s.category, 90, 5, 56)
     name_size = _fit(s.name, 60, 9, 36)
+    # 都道府県が3行以上(中部地方の9県など)になると、下の「CSVデータ」の見出しに重なるので、文字を少し小さくして上に寄せる
+    a_top, a_size, a_line = (338, 49, 88) if len(lines) <= 2 else (292, 44, 76)
     return f"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{SIZE}px;height:{SIZE}px;background:#fff}}
@@ -262,7 +264,7 @@ body{{position:relative;overflow:hidden;color:#000;
 .t{{position:absolute;white-space:nowrap}}
 .cat{{left:108px;top:54px;font-size:{cat_size}px;font-weight:700;line-height:1.2}}
 .name{{left:110px;top:190px;font-size:{name_size}px;font-weight:700;line-height:1.2}}
-.areas{{left:328px;top:338px;font-size:49px;font-weight:300;line-height:88px}}
+.areas{{left:328px;top:{a_top}px;font-size:{a_size}px;font-weight:300;line-height:{a_line}px}}
 .kind{{left:0;width:1357px;top:538px;text-align:center;font-size:66px;font-weight:700;line-height:1.2}}
 .icon{{position:absolute;left:447px;top:654px}}
 .count{{right:55px;top:1028px;font-size:65px;font-weight:700;line-height:1.2}}
