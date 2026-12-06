@@ -54,6 +54,8 @@ class ImageSpec:
     acquired: str = ""  # modern 用: データ取得日(例: 2026.12.01)。空なら表示しない
     theme: str = DEFAULT_THEME  # modern 用: 配色(THEMES のキー)
     chips: tuple = ()  # modern 用: 商品に含まれるカテゴリーの名前の一覧。あると「対象カテゴリー」欄つきのレイアウトになる
+    chips_label: str = "対象カテゴリー"  # modern 用: chips 欄の見出し(地方別では「対象エリア」)
+    chips_unit: str = "種"  # modern 用: chips 欄の見出しの数の単位(地方別では「都道府県」)
 
 
 def load_specs(path: str) -> list[ImageSpec]:
@@ -165,7 +167,7 @@ def render_modern_html(s: ImageSpec) -> str:
 .pv .y{{font-size:92px}}.pv .n{{font-size:176px}}""" if compact else ""
     chips_html = ""
     if compact:
-        chips_html = (f'<div class="chips"><div class="lab">対象カテゴリー<b>{len(s.chips)}種</b></div>'
+        chips_html = (f'<div class="chips"><div class="lab">{e(s.chips_label)}<b>{len(s.chips)}{e(s.chips_unit)}</b></div>'
                       f'<div class="chipbox" id="chipbox">' + "".join(f'<span class="chip">{e(c)}</span>' for c in s.chips) + "</div></div>")
     return f"""<!doctype html><html lang="ja"><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
