@@ -706,6 +706,50 @@ def cmd_yahoo_refresh(args) -> int:
     return 1 if errors else 0
 
 
+def cmd_segment_stats(args) -> int:
+    """新しい括り(複数モール出店企業・人気ストア・自社サイトあり・地方×ジャンル)の件数を数える(読み取りのみ。店舗の情報は出さない)。"""
+    from .products import ProductError
+    from .regions import load_sources
+    from .segments import read_mall, read_yahoo_full, stats_lines
+    from .yahoo import load_groups
+
+    s3 = boto3.client("s3")
+    bucket = env("S3_BUCKET", required=True)
+    try:
+        sources = load_sources(args.sources)
+        groups = load_groups(args.groups)
+    except ProductError as e:
+        print(f"エラー: {e}")
+        return 2
+    yahoo_label = next((x.label for x in sources if "yahoo" in x.s3_key.lower()), "")
+    if not yahoo_label:
+        print("エラー: region_sources.csv に Yahoo の取得元がありません")
+        return 2
+    keys = [(x.label, x.s3_key) for x in sources] + [("__full__", args.full_key)]
+    malls, full = {}, {}
+    with tempfile.TemporaryDirectory(prefix="base-segments-") as tmp:
+        for i, (label, key) in enumerate(keys):
+            obj = find_latest(s3, bucket, MappingRow(key, "0", PurePosixPath(key).name))
+            if obj is None:
+                print(f"エラー: S3 に見つかりません: {key}")
+                return 2
+            local = Path(tmp) / f"f{i}.csv"
+            download(s3, bucket, obj, str(local))
+            print(f"s3://{bucket}/{obj.key}({obj.size:,} bytes, {obj.last_modified:%Y-%m-%d %H:%M} UTC)")
+            try:
+                if label == "__full__":
+                    full = read_yahoo_full(local)
+                else:
+                    malls[label] = read_mall(label, local, groups if label == yahoo_label else None)
+            except ProductError as e:
+                print(f"エラー: {e}")
+                return 2
+            local.unlink()
+    for line in stats_lines(malls, yahoo_label, full, groups):
+        print(line)
+    return 0
+
+
 def cmd_region_refresh(args) -> int:
     """地方別の商品(config/regions.csv)を、複数モール(config/region_sources.csv)の最新の CSV から作り直して差し替える。
 
@@ -962,6 +1006,12 @@ def main(argv: list[str] | None = None) -> int:
     ys.add_argument("--groups", default="config/yahoo_groups.csv")
     ys.add_argument("--detail", default="", help="第2階層の内訳を見たい第1階層の名前(半角カンマ区切り。例: ドリンク、水、お酒,アルコール用品)")
     ys.set_defaults(func=cmd_yahoo_stats)
+
+    sg = sub.add_parser("segment-stats", help="新しい括り(複数モール・人気ストア・自社サイト・地方×ジャンル)の件数を数える(読み取りのみ)")
+    sg.add_argument("--sources", default="config/region_sources.csv")
+    sg.add_argument("--groups", default="config/yahoo_groups.csv")
+    sg.add_argument("--full-key", default="shops/yahoo/yahoo_full_latest.csv")
+    sg.set_defaults(func=cmd_segment_stats)
 
     ls = sub.add_parser("ls", help="S3 のキー一覧を表示する(中身は読まない)")
     ls.add_argument("--prefix", default="shops/")
