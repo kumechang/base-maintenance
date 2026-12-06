@@ -187,9 +187,23 @@ class BaseClient:
             raise BaseError(f"商品 {item_id}: アップロード後にファイル名 {upload_name} が画面に表示されませんでした"
                             f"(画面の状態: {self._upload_diagnostics()})") from None
 
-        self._click_save()
-        self._idle()
-        p.wait_for_timeout(1500)
+        posts: list[str] = []  # 保存のときに送られた通信(メソッド・パス・結果コードだけ。検証に失敗したときの原因調べ用)
+
+        def _on_response(resp):
+            try:
+                if resp.request.method != "GET":
+                    posts.append(f"{resp.request.method} {resp.url.split('?')[0].split('thebase.com')[-1]} {resp.status}")
+            except Exception:
+                pass
+
+        p.on("response", _on_response)
+        try:
+            self._click_save()
+            self._idle()
+            p.wait_for_timeout(1500)
+            invalid = p.evaluate("() => [...document.querySelectorAll(':invalid')].map(e => (e.id || e.name || e.tagName)).slice(0, 8)")
+        finally:
+            p.remove_listener("response", _on_response)
         after_save = self._upload_diagnostics()  # 保存した直後の画面(検証に失敗したときの原因調べ用)
         url_after_save = p.url
 
@@ -199,7 +213,7 @@ class BaseClient:
         if p.get_by_text(upload_name, exact=False).count() == 0:
             self.dump(f"item-{item_id}-verify-failed")
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした"
-                            f"(保存直後の画面: {url_after_save} {after_save} / 再読み込み後: {self._upload_diagnostics()})")
+                            f"(保存時の通信: {posts[:8]} / 入力エラーの欄: {invalid} / 保存直後の画面: {url_after_save} {after_save} / 再読み込み後: {self._upload_diagnostics()})")
 
     def _upload_diagnostics(self) -> str:
         """アップロードが終わらないときの原因調べ用: ファイル欄の文字と、エラーらしい表示の文字(商品の情報は含まない)。"""
