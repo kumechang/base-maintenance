@@ -693,6 +693,8 @@ def cmd_yahoo_refresh(args) -> int:
                         state.mark_done(t.base_item_id, obj, fingerprint=fps.get(t.key, ""))
                         print(f"OK    {t.group}(商品 {t.base_item_id}): データ・商品画像・商品名・価格・説明文を差し替えました")
                         pause(2)
+                    except LoginError:  # ログインの問題は全商品に共通なので、1商品目で止める(外側で処理)
+                        raise
                     except Exception as e:  # 1商品の失敗で他の商品を止めない
                         errors.append(f"{t.group}: {e}")
                         print(f"FAIL  {t.group}(商品 {t.base_item_id or '新規'}): {e}")
@@ -858,6 +860,8 @@ def cmd_region_refresh(args) -> int:
                         state.mark_done(t.base_item_id, sig, fingerprint=fps.get(t.region, ""))
                         print(f"OK    {t.region}地方(商品 {t.base_item_id}): データ・商品画像・商品名・価格・説明文を差し替えました")
                         pause(2)
+                    except LoginError:  # ログインの問題は全商品に共通なので、1商品目で止める(外側で処理)
+                        raise
                     except Exception as e:  # 1商品の失敗で他の商品を止めない
                         errors.append(f"{t.region}: {e}")
                         print(f"FAIL  {t.region}地方(商品 {t.base_item_id}): {e}")
