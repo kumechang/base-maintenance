@@ -506,6 +506,10 @@ def cmd_yahoo_refresh(args) -> int:
     todo = [t for t in targets if args.force or not t.base_item_id or not state.is_current(t.base_item_id, obj)]
     if args.zip_to_s3:  # BASE は触らず、ZIP を作って S3 に置くだけ(中身の確認用)
         todo = [t for t in targets if not t.image_only]
+    if args.check:  # 定期実行の最初の確認: S3 の更新有無だけを見て(ダウンロードも BASE も触らない)、重い準備が要るかを GitHub Actions に伝える
+        print(f"差し替えが必要な可能性のある商品: {len(todo)} 件(S3 {obj.key} / {obj.last_modified:%Y-%m-%d %H:%M} UTC)")
+        gh_output("pending", "1" if todo else "0")
+        return 0
     for t in targets:
         if t not in todo and not args.zip_to_s3:
             print(f"SKIP  {t.group}(商品 {t.base_item_id}): 反映済み")
@@ -532,6 +536,27 @@ def cmd_yahoo_refresh(args) -> int:
             print(f"エラー: {e}")
             return 2
         src.unlink()  # 大きな元ファイルは不要になったので消す
+        # 各商品に載せるデータの中身の指紋(+価格の規則)。S3 のファイルが作り直されただけで中身が同じなら、BASE は触らない
+        import hashlib
+
+        fps: dict[str, str] = {}
+        for t in todo:
+            part = parts.get(t.group)
+            if part and not t.image_only:
+                h = hashlib.sha256()
+                with open(part["path"], "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                h.update(f"|{t.price}|{t.rate}".encode())
+                fps[t.key] = h.hexdigest()
+        if args.auto and not args.force and not args.zip_to_s3:
+            unchanged = [t for t in todo if t.base_item_id and fps.get(t.key) and state.fingerprint(t.base_item_id) == fps[t.key]]
+            for t in unchanged:
+                state.mark_done(t.base_item_id, obj, fingerprint=fps[t.key])
+                print(f"SKIP  {t.group}(商品 {t.base_item_id}): S3 のファイルは更新されましたが、データの中身は前回と同じです")
+            todo = [t for t in todo if t not in unchanged]
+            if not todo:
+                return 0
         if args.zip_to_s3:
             from .yahoo import make_zip
 
@@ -568,7 +593,7 @@ def cmd_yahoo_refresh(args) -> int:
                 file_path.parent.mkdir(exist_ok=True)
                 make_zip(part["path"], file_path, f"{t.file_stem}_{date8}.csv")
                 n = approx_count(part["stores"])
-            price = t.price if t.price is not None else compute_price(n)
+            price = t.price if t.price is not None else n * t.rate[0] // t.rate[1] // t.rate[2] * t.rate[2]
             if price < 100:
                 errors.append(f"{t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
                 print(f"FAIL  {t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
@@ -641,7 +666,7 @@ def cmd_yahoo_refresh(args) -> int:
                             client.verify_item(item_id, title=info["title"], price=price, upload_name=upload_name,
                                                description=info["desc"], category=CATEGORY_NAME, public=True)
                             state.mark_registered(f"yahoo:{t.group}", item_id, s3_key=obj.key, s3_etag=obj.etag)
-                            state.mark_done(item_id, obj)
+                            state.mark_done(item_id, obj, fingerprint=fps.get(t.key, ""))
                             print(f"OK    {t.group}: 新規登録しました(商品ID {item_id}。config/yahoo_products.csv の base_item_id に書いておくと分かりやすい)")
                             pause(2)
                             continue
@@ -659,7 +684,7 @@ def cmd_yahoo_refresh(args) -> int:
                         client.replace_file(t.base_item_id, file_path, upload_name)
                         client.update_item(t.base_item_id, description=desc, title=title, price=price, image_path=image)
                         client.verify_item(t.base_item_id, title=title, price=price, upload_name=upload_name, description=desc)
-                        state.mark_done(t.base_item_id, obj)
+                        state.mark_done(t.base_item_id, obj, fingerprint=fps.get(t.key, ""))
                         print(f"OK    {t.group}(商品 {t.base_item_id}): データ・商品画像・商品名・価格・説明文を差し替えました")
                         pause(2)
                     except Exception as e:  # 1商品の失敗で他の商品を止めない
@@ -741,6 +766,8 @@ def main(argv: list[str] | None = None) -> int:
     yr.add_argument("--item", help="この商品IDだけ処理する(最初の試し用)")
     yr.add_argument("--force", action="store_true", help="反映済みでもやり直す")
     yr.add_argument("--dry-run", action="store_true", help="BASE は読み取りのみ。差し替え内容の確認だけ行う")
+    yr.add_argument("--auto", action="store_true", help="定期実行用: S3 のファイルが更新されていても、データの中身が前回と同じ商品は BASE を触らない")
+    yr.add_argument("--check", action="store_true", help="定期実行の最初の確認: S3 の更新有無だけ見て pending=0/1 を出力(ダウンロードも BASE も触らない)")
     yr.add_argument("--zip-to-s3", default="", metavar="PREFIX", help="BASE は触らず、ZIP を作って S3 のこの場所(非公開)に置くだけ。中身の確認用")
     yr.set_defaults(func=cmd_yahoo_refresh)
 

@@ -139,6 +139,7 @@ class ProductSpec:
     sample_name: str = ""  # サンプルデータ(上から5件)のファイル名。省略時は sample_<ファイル名>.csv
     category: str = ""  # BASE の既存カテゴリ名(任意。画面上のカテゴリ名と完全一致。未作成のカテゴリは作れません)
     theme: str = DEFAULT_THEME  # 商品画像の配色(images.THEMES のキー)。データ取得元ごとに変えると取得元の違いが伝わる
+    price: int = 0  # 0 = 件数×0.7円(100円単位で切り捨て)。1以上ならその金額で固定(件数が大きく変わらない間は価格を動かさない商品用)
 
 
 def load_products(path: str) -> list[ProductSpec]:
@@ -164,8 +165,14 @@ def load_products(path: str) -> list[ProductSpec]:
         theme = rec.get("theme") or DEFAULT_THEME
         if theme not in THEMES:
             raise ProductError(f"{path} {n} 行目: theme は {sorted(THEMES)} のいずれか: {theme!r}")
+        try:
+            fixed_price = int((rec.get("price") or "0").replace(",", ""))
+        except ValueError:
+            raise ProductError(f"{path} {n} 行目: price は数字で指定してください") from None
+        if fixed_price < 0:
+            raise ProductError(f"{path} {n} 行目: price は0以上で指定してください")
         out.append(ProductSpec(rec["s3_key"], rec["source"], rec["name"], rec.get("format") or "CSV", slug,
-                               upload_name, stock, sample_name, rec.get("category", ""), theme))
+                               upload_name, stock, sample_name, rec.get("category", ""), theme, fixed_price))
     return out
 
 
@@ -208,7 +215,7 @@ def build_info(p: ProductSpec, local: Path, obj, out_dir: Path, sample_bucket: s
     header_cols = read_header(local)
     columns = filled_columns(local)  # 全行が空欄の列は説明文に載せない
     empty_cols = [c for c in header_cols if c not in columns]
-    price = compute_price(count)
+    price = p.price or compute_price(count)
     acquired = acquired_date(obj.last_modified)
     if price <= 0:
         raise ProductError(f"{obj.key}: 件数 {count} では金額が 0 円になります(143件未満)")

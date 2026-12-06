@@ -92,11 +92,16 @@ class StateStore:
         rec = self.items.get(item_id)
         return bool(rec) and rec.get("s3_key") == obj.key and rec.get("etag") == obj.etag
 
-    def mark_done(self, item_id: str, obj: S3Object) -> None:
+    def fingerprint(self, item_id: str) -> str:
+        """BASE に反映済みのデータの中身の指紋(無ければ空)。S3 のファイルが作り直されただけで中身が同じなら、BASE を触らないために使う。"""
+        return (self.items.get(item_id) or {}).get("fingerprint", "")
+
+    def mark_done(self, item_id: str, obj: S3Object, **extra) -> None:
         self.items[item_id] = {
             "s3_key": obj.key,
             "etag": obj.etag,
             "uploaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **extra,
         }
         self.save()
 

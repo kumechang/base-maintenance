@@ -185,3 +185,23 @@ def test_products_theme_column_and_validation(tmp_path):
     f.write_text("s3_key,source,name,theme\nk,s,n,pink\n", encoding="utf-8")
     with pytest.raises(ProductError, match="theme"):
         load_products(str(f))
+
+
+def test_fixed_price_overrides_formula_and_repo_config_is_valid(tmp_path):
+    from pathlib import Path
+
+    from base_sync.products import ProductError, load_products
+
+    s3 = FakeS3()
+    s3.put("csv/c.csv", ("id,v\n" + "".join(f"{i},x\n" for i in range(2000))).encode())
+    spec = tmp_path / "p.csv"
+    spec.write_text("s3_key,source,name,format,slug,price\ncsv/c.csv,カラーミーショップ,法人名簿全件データ,CSV,c,11000\n", encoding="utf-8")
+    [info] = prepare_all(s3, "b", str(spec), tmp_path / "out")
+    assert info["price"] == 11000 and info["count"] == 2000  # 件数×0.7 なら 1,400円だが、固定価格を使う
+    spec.write_text("s3_key,source,name,price\nk,s,n,abc\n", encoding="utf-8")
+    with pytest.raises(ProductError, match="price"):
+        load_products(str(spec))
+    root = Path(__file__).parent.parent / "config"
+    ps = {p.slug: p for p in load_products(str(root / "products.csv"))}
+    assert ps["colorme"].price == 11000 and ps["colorme"].upload_name == "colorme.csv" and ps["au"].price == 0
+    assert "shops/colorme/colorme_latest.csv,65002994,colorme.csv" in (root / "mapping.csv").read_text(encoding="utf-8")

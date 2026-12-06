@@ -200,6 +200,13 @@ S3 の `shops/yahoo/yahoo_latest.csv`(店舗×カテゴリーの行)から、`co
 - 対応表は「第1階層」で割り当てます。`ドリンク、水、お酒/お酒` のように「第1階層/第2階層」で書くと第2階層だけ別グループにできます。内訳は `sync.yml` の `yahoo-stats`(item に第1階層の名前)で確認できます。
 - まず `dry_run=true`(既定)で内容と商品画像(成果物 `yahoo-images`)を確認し、`item` に商品IDまたはグループ名を入れて1商品だけ試してから、全体を実行します。
 
+### 自動で入れ替える(S3 を毎時ウォッチ)
+
+- **Yahoo**: `.github/workflows/yahoo-auto.yml` が毎時47分(UTC)に S3 の `shops/yahoo/yahoo_latest.csv` を確認し、更新されていたら、カテゴリー別の商品と全件データの商品を自動で入れ替えます(`yahoo-refresh --auto`)。更新がなければ数十秒で終わります。S3 のファイルが作り直されただけで、商品ごとのデータの中身が前回と同じなら、BASE は触りません(中身の指紋を状態ファイルに記録して比べます)。
+- **au PAY マーケット・カラーミーショップ**: `sync.yml` が毎時17分(UTC)に `config/mapping.csv` の S3 ファイルを確認し、更新されていたらファイル・商品名・価格・説明文・画像を入れ替えます。カラーミーショップの価格は `config/products.csv` の `price` で ¥11,000 に固定しています(店舗数が大きく変わったら見直す)。
+- 失敗したときは、その実行が失敗(赤)になり、GitHub から通知が来ます。BASE のログインが切れたときは、手元で `login-local --upload` をやり直してください。
+- 自動で入れ替えたくない商品がある間は、`config/yahoo_products.csv` / `config/mapping.csv` からその行を外してください。
+
 ## 構成
 ```
 src/base_sync/
