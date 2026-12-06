@@ -160,7 +160,7 @@ def test_run_sync_without_product_spec_only_replaces_file(monkeypatch, tmp_path)
     assert cli.main(["run"]) == 0 and calls == [("replace", "111")]
 
 
-def _yahoo_env(monkeypatch, tmp_path):
+def _yahoo_env(monkeypatch, tmp_path, full_row="全件,888,全件データ,crimson,rate:0.45/100,,,"):
     from contextlib import contextmanager
 
     s3 = FakeS3()
@@ -179,7 +179,7 @@ def _yahoo_env(monkeypatch, tmp_path):
                       "ドリンク、水、お酒,食品\nドリンク、水、お酒/お酒,嗜好品\nアルコール用品,嗜好品\n", encoding="utf-8")
     prods = tmp_path / "p.csv"
     prods.write_text("group,base_item_id,file_stem,theme,price,slug,mode,count\nファッション,999,ファッション,crimson,auto,,,\n"
-                     "嗜好品,,嗜好品,crimson,auto,shikohin,,\n全件,888,全件データ,crimson,25000,,image,69000\n", encoding="utf-8")
+                     "嗜好品,,嗜好品,crimson,auto,shikohin,,\n" + full_row + "\n", encoding="utf-8")
     mapping = tmp_path / "m.csv"; mapping.write_text("s3_key,base_item_id,upload_name\n", encoding="utf-8")
     monkeypatch.setattr(cli.boto3, "client", lambda *_: s3)
     monkeypatch.setenv("S3_BUCKET", "b"); monkeypatch.setenv("MAPPING_SOURCE", str(mapping))
@@ -240,7 +240,7 @@ def test_yahoo_refresh_dry_run_changes_nothing(monkeypatch, tmp_path, capsys):
     assert calls == [] and published == [] and ".base-sync/state.json" not in s3.objs
     assert "約300件" in out and "ファッション_20" in out and "¥5000 → ¥200" in out  # 300件 → 210円 → 200円
     assert "新規登録" in out and "嗜好品" in out and "sample_shikohin.csv" in out  # 新商品は説明文まで出す
-    assert "全件(商品 888)" in out and "画像だけ差し替え" in out and "約69,000件" in out
+    assert "全件(商品 888)" in out and "約1,200件" in out and "¥25000 → ¥500" in out  # 1200店舗 × 0.45 = 540円 → 100円単位で500円
     assert (tmp_path / "out" / "images" / "999.png").exists() and (tmp_path / "out" / "images" / "new_shikohin.png").exists()
     assert "会社1" not in out and "03-0000" not in out  # 店舗の情報はログに出さない
 
@@ -258,12 +258,24 @@ def test_yahoo_refresh_replaces_data_image_title_price_and_description_then_skip
     assert ".base-sync/state.json" in s3.objs
 
 
-def test_yahoo_refresh_full_data_only_replaces_image(monkeypatch, tmp_path):
+def test_yahoo_refresh_full_data_replaces_file_with_unique_stores_and_rate_price(monkeypatch, tmp_path):
+    import zipfile
+
     s3, calls, argv, _, _ = _yahoo_env(monkeypatch, tmp_path)
+    assert cli.main(argv) == 0
+    rep = [c for c in calls if c[0] == "replace" and c[1] == "888"][0]
+    assert rep[2].startswith("全件データ_") and rep[2].endswith(".zip")
+    upd = [c for c in calls if c[0] == "update" and c[1] == "888"][0]
+    assert "約1200件" in upd[2] and "約1200件のデータ" in upd[3] and upd[4] == 500  # ファッション300店+嗜好品600店+食品(水)300店。1店舗は1行
+    assert [c for c in calls if c[0] == "verify" and c[1] == "888"][0][3] == 500
+
+
+def test_yahoo_refresh_image_only_row_changes_only_the_image(monkeypatch, tmp_path):
+    s3, calls, argv, _, _ = _yahoo_env(monkeypatch, tmp_path, full_row="全件,888,全件データ,crimson,25000,,image,69000")
     assert cli.main(argv) == 0
     assert not [c for c in calls if c[1] == "888" and c[0] in ("replace", "verify", "create")]
     upd = [c for c in calls if c[0] == "update" and c[1] == "888"][0]
-    assert upd[2] == "Yahoo!ショッピング法人名簿全件データ(CSVデータ/約69000件)" and "約69000件" in upd[3]  # 商品名・説明文は今のまま
+    assert upd[2] == "Yahoo!ショッピング法人名簿全件データ(CSVデータ/約69000件)" and "約69000件" in upd[3] and upd[4] is None
     assert (tmp_path / "out" / "images" / "888.png").exists()
 
 

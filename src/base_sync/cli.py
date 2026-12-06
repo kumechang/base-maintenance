@@ -568,7 +568,7 @@ def cmd_yahoo_refresh(args) -> int:
                 file_path.parent.mkdir(exist_ok=True)
                 make_zip(part["path"], file_path, f"{t.file_stem}_{date8}.csv")
                 n = approx_count(part["stores"])
-            price = t.price if t.price is not None else compute_price(n)
+            price = t.price if t.price is not None else n * t.rate[0] // t.rate[1] // t.rate[2] * t.rate[2]
             if price < 100:
                 errors.append(f"{t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")
                 print(f"FAIL  {t.group}: 価格が¥{price} になります(約{n:,}件)。件数が少なすぎないか確認してください")

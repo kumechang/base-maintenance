@@ -30,7 +30,7 @@ def test_repo_products_file_matches_groups():
     prods = load_yahoo_products(str(root / "yahoo_products.csv"))
     assert {p.group for p in prods} - {FULL_GROUP} == groups
     full = [p for p in prods if p.is_full][0]
-    assert full.base_item_id == "64555571" and full.image_only and full.price == 25000 and full.count == 69000
+    assert full.base_item_id == "64555571" and not full.image_only and full.price is None and full.rate == (9, 20, 1000)
     new = [p for p in prods if not p.base_item_id]
     assert [p.group for p in new] == ["嗜好品"] and new[0].slug == "shikohin" and new[0].price is None
 
@@ -51,6 +51,17 @@ def test_detail_stats_counts_second_level_without_store_info(tmp_path):
     f.write_text("URL,カテゴリー\nhttps://a,A/x/1\nhttps://a,A/x/2\nhttps://b,A/y\nhttps://c,B/z\n", encoding="utf-8")
     d = detail_stats(f, ["A"])
     assert d == {"A": {"x": [2, {"https://a"}], "y": [1, {"https://b"}]}}
+
+
+def test_price_rate_rule_parses(tmp_path):
+    from base_sync.yahoo import load_yahoo_products
+
+    p = tmp_path / "p.csv"
+    p.write_text("group,base_item_id,file_stem,theme,price,slug,mode,count\nX,12,X,crimson,rate:0.45/1000,,,\nY,13,Y,crimson,auto,,,\n", encoding="utf-8")
+    x, y = load_yahoo_products(str(p))
+    assert x.price is None and x.rate == (9, 20, 1000) and y.rate == (7, 10, 100)
+    n = 35500
+    assert n * x.rate[0] // x.rate[1] // x.rate[2] * x.rate[2] == 15000  # 35,500件 × 0.45 = 15,975円 → 1000円未満切り捨て
 
 
 def test_load_yahoo_products_validates(tmp_path):

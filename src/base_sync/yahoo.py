@@ -217,7 +217,8 @@ class YahooProduct:
     base_item_id: str  # 空欄なら新規に登録する商品(登録後は状態ファイルに商品IDを記録する)
     file_stem: str
     theme: str
-    price: int | None  # None = 件数×0.7円(100円単位で切り捨て)。数字なら固定の価格
+    price: int | None  # None = 件数×単価(rate)を step 円単位で切り捨て。数字なら固定の価格
+    rate: tuple = (7, 10, 100)  # price が None のときの規則: (単価の分子, 分母, 切り捨ての単位)。既定は 件数×0.7円 を 100円単位
     slug: str = ""  # 新規登録する商品のサンプルのファイル名に使う英数字(sample_<slug>.csv)
     image_only: bool = False  # True なら商品画像だけ差し替える(データ・商品名・説明文・価格は触らない)。画像には count と price をそのまま載せる
     count: int | None = None  # image_only のとき、画像に載せる件数(現在の商品名の「約N件」と同じ数)
@@ -245,8 +246,19 @@ def load_yahoo_products(path: str) -> list[YahooProduct]:
         item_id = rec.get("base_item_id", "")
         raw_price = rec.get("price", "").replace(",", "")
         slug = rec.get("slug", "")
+        rate = (7, 10, 100)
+        if raw_price.startswith("rate:"):  # 例: rate:0.45/1000 = 件数×0.45円を1000円単位で切り捨て
+            try:
+                from fractions import Fraction
+
+                unit, step = raw_price[5:].split("/")
+                fr = Fraction(unit)
+                rate = (fr.numerator, fr.denominator, int(step))
+                raw_price = "auto"
+            except (ValueError, ZeroDivisionError):
+                raise ProductError(f"{path} {n} 行目: price の rate:単価/単位 の書き方が不正です: {raw_price!r}") from None
         if not group or not (raw_price == "auto" or raw_price.isdigit()):
-            raise ProductError(f"{path} {n} 行目: group と price(数字、または auto)は必須です")
+            raise ProductError(f"{path} {n} 行目: group と price(数字、auto、rate:単価/単位)は必須です")
         if item_id and not item_id.isdigit():
             raise ProductError(f"{path} {n} 行目: base_item_id は数字か空欄です: {item_id!r}")
         if not item_id and not re.fullmatch(r"[a-z0-9_]+", slug):
@@ -263,7 +275,7 @@ def load_yahoo_products(path: str) -> list[YahooProduct]:
         if image_only and (not item_id or raw_price == "auto" or not count):
             raise ProductError(f"{path} {n} 行目: mode=image の行には base_item_id・price(数字)・count(数字)が必要です")
         out.append(YahooProduct(group, item_id, rec.get("file_stem") or group, theme,
-                                None if raw_price == "auto" else int(raw_price), slug, image_only, count))
+                                None if raw_price == "auto" else int(raw_price), rate, slug, image_only, count))
     return out
 
 
