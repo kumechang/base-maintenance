@@ -515,7 +515,7 @@ def test_region_refresh_refuses_item_that_is_not_that_region(monkeypatch, tmp_pa
 def test_region_refresh_stops_at_first_product_when_login_has_no_write_permission(monkeypatch, tmp_path, capsys):
     from contextlib import contextmanager
 
-    from base_sync.base_client import LoginError
+    LoginError = cli.LoginError  # 他のテストがモジュールを再読み込みしても、cli が使うクラスと同じものを使う
 
     s3, calls, argv, _ = _region_env(monkeypatch, tmp_path)
     seen = []
@@ -537,3 +537,147 @@ def test_region_refresh_stops_at_first_product_when_login_has_no_write_permissio
     assert cli.main(argv + ["--force"]) == 1
     assert seen == ["111"] and "HTTP 403" in capsys.readouterr().out  # 2商品目(近畿)には進まない
     assert ".base-sync/state.json" not in s3.objs
+
+
+# ---- 新しい括り(segment-refresh) ----
+def _segment_env(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    head = "URL,会社名（商号）,郵便番号,住所,代表者,ストア名,ストア名（フリガナ）,運営責任者,お問い合わせ電話番号,お問い合わせメールアドレス,カテゴリー"
+
+    def put(s3, key, rows):
+        s3.put(key, ("﻿" + "\r\n".join([head, *rows]) + "\r\n").encode("utf-8"))
+
+    s3 = FakeS3()
+    y = []
+    for i in range(300):
+        y.append(f"https://store.shopping.yahoo.co.jp/s{i}/,会社{i}株式会社,〒1,東京都港区{i},代表,店{i},テン,責任,03-1-{i:04d},y{i}@x.jp,メンズファッション/服")
+        if i % 3 == 0:
+            y.append(f"https://store.shopping.yahoo.co.jp/s{i}/,会社{i}株式会社,〒1,東京都港区{i},代表,店{i},テン,責任,03-1-{i:04d},y{i}@x.jp,ドリンク、水、お酒/水")
+    put(s3, "shops/yahoo/yahoo_latest.csv", y)
+    put(s3, "shops/colorme/colorme_latest.csv", [f"https://c.shop-pro.jp/{i},株式会社会社{i},,東京都新宿区,,店,,責任,045-{i:04d},c{i}@x.jp," for i in range(300)])  # Yahoo と同名の会社(都道府県も東京)
+    put(s3, "shops/aupay/aupay_latest.csv", [f"https://a/{i},会社{i}(株),,東京都,,店,,責任,06-{i:04d},a{i}@x.jp," for i in range(5)] + ["https://a/x,別の会社,,大阪府,,店,,責任,06,a@x.jp,"])
+    full = ["seller_id,url,status,discovered_at,rating_average,rating_count,related_site_name,related_site_url"]
+    for i in range(300):
+        full.append(f"s{i},https://store.shopping.yahoo.co.jp/s{i}/info.html,ok,2026-12-01,{'4.5' if i < 150 else '3.0'},{400 if i < 150 else 10},{'自社' if i % 2 == 0 else ''},{'https://own.example/' + str(i) if i % 2 == 0 else ''}")
+    s3.put("shops/yahoo/yahoo_full_latest.csv", ("﻿" + "\r\n".join(full) + "\r\n").encode("utf-8"))
+    sources = tmp_path / "s.csv"
+    sources.write_text("label,s3_key\nYahoo!ショッピング,shops/yahoo/yahoo_latest.csv\nカラーミーショップ,shops/colorme/colorme_latest.csv\nau PAY マーケット,shops/aupay/aupay_latest.csv\n", encoding="utf-8")
+    groups = tmp_path / "g.csv"
+    groups.write_text("name,group\nメンズファッション,ファッション\nドリンク、水、お酒,食品\n", encoding="utf-8")
+    segs = tmp_path / "seg.csv"
+    segs.write_text("slug,kind,params,price,theme,category,base_item_id\nmultimall,multimall,,500,purple,,\npopular,popular,min_count=300;min_avg=4.0,500,orange,Yahoo!ショッピング,\n"
+                    "ownsite,ownsite,,500,green,Yahoo!ショッピング,\nregion_genre,region_genre,min_stores=200,500,ana,地域別,\n", encoding="utf-8")
+    mapping = tmp_path / "m.csv"; mapping.write_text("s3_key,base_item_id,upload_name\n", encoding="utf-8")
+    monkeypatch.setattr(cli.boto3, "client", lambda *_: s3)
+    monkeypatch.setenv("S3_BUCKET", "b"); monkeypatch.setenv("MAPPING_SOURCE", str(mapping))
+    calls, published, items = [], [], {}
+    monkeypatch.setattr("base_sync.products.publish_sample", lambda s3_, bucket_, name, path, url: published.append((name, Path(path).read_text(encoding="utf-8-sig"), url)))
+
+    class FakeClient:
+        def find_items_by_title(self, title):
+            return []
+
+        def create_digital_item(self, **kw):
+            import zipfile
+            assert zipfile.is_zipfile(kw["file_path"]) and Path(kw["image_path"]).exists() and kw["publish"] is True and kw["stock"] == 99
+            item_id = str(9000 + len(items))
+            items[item_id] = {"id": item_id, "title": kw["title"], "price": str(kw["price"]), "categories": [kw["category"]], "description": kw["description"]}
+            calls.append(("create", item_id, kw["title"], kw["price"], kw["category"], kw["description"], zipfile.ZipFile(kw["file_path"]).read(zipfile.ZipFile(kw["file_path"]).namelist()[0]).decode("utf-8-sig")))
+            return item_id
+
+        def verify_item(self, item_id, **kw):
+            calls.append(("verify", item_id))
+
+        def read_item(self, item_id):
+            return items[item_id]
+
+        def replace_file(self, item_id, path, name):
+            import zipfile
+            calls.append(("replace", item_id, name, zipfile.ZipFile(path).read(zipfile.ZipFile(path).namelist()[0]).decode("utf-8-sig")))
+
+        def update_item(self, item_id, **kw):
+            calls.append(("update", item_id, kw["title"], kw["price"], kw["description"]))
+            items[item_id]["title"], items[item_id]["price"] = kw["title"], str(kw["price"])
+
+    @contextmanager
+    def fake_session(s3_):
+        yield FakeClient()
+
+    monkeypatch.setattr(cli, "base_session", fake_session)
+    monkeypatch.setattr(cli, "pause", lambda *_: None)
+    argv = ["segment-refresh", "--segments", str(segs), "--sources", str(sources), "--groups", str(groups), "--out", str(tmp_path / "out")]
+    return s3, calls, argv, published, items
+
+
+def test_segment_refresh_dry_run_changes_nothing_and_shows_each_kind(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, published, items = _segment_env(monkeypatch, tmp_path)
+    assert cli.main(argv + ["--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert calls == [] and published == [] and ".base-sync/state.json" not in s3.objs
+    assert "複数モール出店企業　法人名簿データ(CSVデータ/約300件)" in out  # 300社(Yahoo と カラーミー)。au PAY の5社も同じ会社
+    assert "Yahoo!ショッピング　人気ストア法人名簿データ(CSVデータ/約200件)" in out and "Yahoo!ショッピング　自社サイトあり法人名簿データ(CSVデータ/約200件)" in out  # どちらも150店舗
+    assert "Yahoo!ショッピング　関東×ファッションカテゴリ法人名簿データ(CSVデータ/約300件)" in out and "関東×食品" not in out  # 食品は100店舗で基準(200)未満
+    assert "会社1株式会社" not in out and "y1@x.jp" not in out  # 店舗の情報はログに出さない
+
+
+def test_segment_refresh_registers_new_products_with_expected_data_then_skips_then_updates_only_changed(monkeypatch, tmp_path, capsys):
+    import csv as _csv
+
+    s3, calls, argv, published, items = _segment_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "gh_output"))
+    assert cli.main(argv) == 0
+    created = {c[2]: c for c in calls if c[0] == "create"}
+    assert len(created) == 4 and [c[0] for c in calls].count("verify") == 4
+    multi = next(c for t, c in created.items() if t.startswith("複数モール"))
+    pop = next(c for t, c in created.items() if "人気ストア" in t)
+    own = next(c for t, c in created.items() if "自社サイトあり" in t)
+    rg = next(c for t, c in created.items() if "関東×ファッション" in t)
+    assert multi[3] == pop[3] == own[3] == rg[3] == 500
+    assert (multi[4], pop[4], own[4], rg[4]) == ("", "Yahoo!ショッピング", "Yahoo!ショッピング", "地域別")
+    # 人気ストア: 評価300件以上・4.0以上の150店舗だけ。評価件数の多い順で、評価・関連サイトの列つき
+    pop_rows = list(_csv.DictReader(pop[6].splitlines()))
+    assert len(pop_rows) == 150 and {"評価平均", "評価件数", "関連サイトURL"} <= set(pop_rows[0]) and all(r["評価件数"] == "400" for r in pop_rows)
+    # 自社サイト: 関連サイトが入っている店舗だけ(偶数番号の150店舗)
+    own_rows = list(_csv.DictReader(own[6].splitlines()))
+    assert len(own_rows) == 150 and all(r["関連サイトURL"].startswith("https://own.example/") for r in own_rows)
+    # 複数モール: 1社1行。Yahoo+カラーミー+au PAY の3モールに出ている会社(0〜4)も1行。出店モールの列に並べる
+    multi_rows = list(_csv.DictReader(multi[6].splitlines()))
+    assert len(multi_rows) == 300 and "別の会社" not in multi[6]
+    three = [r for r in multi_rows if r["出店モール数"] == "3"]
+    assert len(three) == 5 and three[0]["出店モール"] == "Yahoo!ショッピング | カラーミーショップ | au PAY マーケット" and three[0]["au PAY マーケット 店舗URL"].startswith("https://a/")
+    # 地方×ジャンル: 関東のファッション 300店舗。そのジャンルの中のカテゴリーだけ
+    rg_rows = list(_csv.DictReader(rg[6].splitlines()))
+    assert len(rg_rows) == 300 and {r["カテゴリー"] for r in rg_rows} == {"メンズファッション"}
+    assert "評価件数300件以上かつ評価平均4.0以上" in pop[5] and "2つ以上のモールに出店" in multi[5] and "東京都のデータを含んでいます" in rg[5]
+    assert {p[0] for p in published} == {"sample_seg_multimall.csv", "sample_seg_popular.csv", "sample_seg_ownsite.csv", next(p[0] for p in published if p[0].startswith("sample_seg_rg_kanto_"))}
+    out = capsys.readouterr().out
+    assert "会社1株式会社" not in out and "y1@x.jp" not in out
+    # 反映済み → 確認では更新なし、実行しても何もしない
+    out_file = tmp_path / "gh_output"; out_file.write_text("")
+    assert cli.main(argv + ["--check"]) == 0 and "pending=0" in out_file.read_text()
+    calls.clear()
+    assert cli.main(argv) == 0 and calls == []
+    # カラーミーに1社増えた(Yahoo にも同名がある会社) → 複数モールだけ差し替える(人気・自社サイト・地方×ジャンルは Yahoo のデータが同じなので触らない)
+    key = "shops/colorme/colorme_latest.csv"
+    s3.put(key, s3.objs[key][0] + "https://c.shop-pro.jp/extra,会社299(株),,東京都渋谷区,,店,,責任,045-9,e@x.jp,\r\n".encode("utf-8"), etag="changed")
+    out_file.write_text("")
+    assert cli.main(argv + ["--check"]) == 0 and "pending=1" in out_file.read_text()
+    assert cli.main(argv + ["--auto"]) == 0
+    assert [c[0] for c in calls] == ["replace", "update", "verify"] and calls[0][1] == created[next(t for t in created if t.startswith("複数モール"))][1]
+
+
+def test_segment_refresh_max_new_limits_registrations_per_run(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, published, items = _segment_env(monkeypatch, tmp_path)
+    assert cli.main(argv + ["--max-new", "2"]) == 0
+    assert [c[0] for c in calls].count("create") == 2 and "次回に回します" in capsys.readouterr().out
+    calls.clear()
+    assert cli.main(argv + ["--max-new", "2"]) == 0  # 残りの2商品を登録(登録済みの2商品は反映済みでスキップ)
+    assert [c[0] for c in calls].count("create") == 2 and len({c[1] for c in calls if c[0] == "create"}) == 2
+
+
+def test_segment_refresh_check_is_pending_until_every_single_product_is_registered(monkeypatch, tmp_path):
+    s3, calls, argv, published, items = _segment_env(monkeypatch, tmp_path)
+    out = tmp_path / "gh_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert cli.main(argv + ["--check"]) == 0 and "pending=1" in out.read_text() and calls == [] and published == []
