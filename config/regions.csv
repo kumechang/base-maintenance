@@ -1,0 +1,14 @@
+# 地方別の商品(BASE の既存商品)。`python -m base_sync region-refresh` が、config/region_sources.csv の複数モールをまとめて差し替えます。
+# region       : 地方名(北海道・東北 / 関東 / 中部 / 近畿 / 中国 / 四国 / 九州・沖縄)。都道府県の分け方は src/base_sync/regions.py
+# base_item_id : BASE 管理画面の商品URL(.../items/edit/<この数字>)の商品ID
+# file_stem    : ダウンロードされる ZIP のファイル名(後ろに _YYYYMMDD.zip が付く)
+# slug         : サンプルデータのファイル名に使う英小文字・数字(sample_region_<slug>.csv)
+# price        : rate:0.7/100 = 件数×0.7円を100円単位で切り捨て / 数字 = その金額で固定
+region,base_item_id,file_stem,slug,price
+北海道・東北,66657658,法人名簿_北海道・東北地方,hokkaido_tohoku,rate:0.7/100
+関東,66662659,法人名簿_関東地方,kanto,rate:0.7/100
+中部,66662748,法人名簿_中部地方,chubu,rate:0.7/100
+近畿,66662672,法人名簿_近畿地方,kinki,rate:0.7/100
+中国,66662731,法人名簿_中国地方,chugoku,rate:0.7/100
+四国,66662719,法人名簿_四国地方,shikoku,rate:0.7/100
+九州・沖縄,66662701,法人名簿_九州・沖縄地方,kyushu_okinawa,rate:0.7/100

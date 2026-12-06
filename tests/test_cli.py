@@ -372,3 +372,141 @@ def test_items_with_ids_reads_only_those_items_with_description(monkeypatch, cap
     assert cli.main(["items", "--category", "ids:11, 22"]) == 0
     out = capsys.readouterr().out
     assert read == ["11", "22"] and "説明11" in out and "説明22" in out
+
+
+# ---- 地方別(region-refresh) ----
+def _region_env(monkeypatch, tmp_path, kanto_old="約300件"):
+    from contextlib import contextmanager
+
+    head = "URL,会社名（商号）,郵便番号,住所,代表者,ストア名,ストア名（フリガナ）,運営責任者,お問い合わせ電話番号,お問い合わせメールアドレス,カテゴリー"
+
+    def put(s3, key, rows):
+        s3.put(key, ("﻿" + "\r\n".join([head, *rows]) + "\r\n").encode("utf-8"))
+
+    s3 = FakeS3()
+    y = []
+    for i in range(200):
+        y.append(f"https://y/{i},Y社{i},〒1,東京都港区{i},代表,店{i},テン,責任,03-1-{i:04d},y{i}@x.jp,ファッション/服")
+        y.append(f"https://y/{i},Y社{i},〒1,東京都港区{i},代表,店{i},テン,責任,03-1-{i:04d},y{i}@x.jp,食品/米")  # 同じ店舗の別カテゴリー(1店舗1行)
+    put(s3, "shops/yahoo/yahoo_latest.csv", y)
+    put(s3, "shops/colorme/colorme_latest.csv", [f"https://c/{i},C社{i},,神奈川県横浜市{i},,店{i},,責任,045-{i:04d},c{i}@x.jp," for i in range(100)])
+    put(s3, "shops/aupay/aupay_latest.csv", [f"https://a/{i},A社{i},,大阪府大阪市{i},,店{i},,責任,06-{i:04d},a{i}@x.jp," for i in range(150)])
+    sources = tmp_path / "s.csv"
+    sources.write_text("label,s3_key\nYahoo!ショッピング,shops/yahoo/yahoo_latest.csv\nカラーミーショップ,shops/colorme/colorme_latest.csv\n"
+                       "au PAY マーケット,shops/aupay/aupay_latest.csv\n", encoding="utf-8")
+    prods = tmp_path / "p.csv"
+    prods.write_text("region,base_item_id,file_stem,slug,price\n関東,111,法人名簿_関東地方,kanto,rate:0.7/100\n近畿,222,法人名簿_近畿地方,kinki,rate:0.7/100\n", encoding="utf-8")
+    mapping = tmp_path / "m.csv"; mapping.write_text("s3_key,base_item_id,upload_name\n", encoding="utf-8")
+    monkeypatch.setattr(cli.boto3, "client", lambda *_: s3)
+    monkeypatch.setenv("S3_BUCKET", "b"); monkeypatch.setenv("MAPPING_SOURCE", str(mapping))
+    calls, published = [], []
+    monkeypatch.setattr("base_sync.products.publish_sample", lambda s3_, bucket_, name, path, url: published.append((name, Path(path).read_text(encoding="utf-8-sig"), url)))
+
+    class FakeClient:
+        def read_item(self, item_id):
+            if item_id == "111":
+                return {"id": item_id, "title": f"関東地方　法人名簿データ(CSVデータ/{kanto_old})", "price": "25000", "categories": ["地域別"], "description": "古い説明"}
+            if item_id == "222":
+                return {"id": item_id, "title": "近畿地方　法人名簿データ(CSVデータ/約14,000件)", "price": "11000", "categories": ["地域別"], "description": "古い説明"}
+            return {"id": item_id, "title": "Yahoo!ショッピング　ファッション", "price": "1", "categories": ["Yahoo!ショッピング"], "description": ""}
+
+        def replace_file(self, item_id, path, name):
+            import zipfile
+            z = zipfile.ZipFile(path)
+            assert name.endswith(".zip") and len(z.namelist()) == 1 and z.read(z.namelist()[0]).startswith(b"\xef\xbb\xbf")
+            calls.append(("replace", item_id, name, z.read(z.namelist()[0]).decode("utf-8-sig")))
+
+        def update_item(self, item_id, **kw):
+            assert Path(kw["image_path"]).exists()
+            calls.append(("update", item_id, kw["title"], kw["description"], kw.get("price")))
+
+        def verify_item(self, item_id, **kw):
+            calls.append(("verify", item_id, kw["upload_name"], kw["price"]))
+
+    @contextmanager
+    def fake_session(s3_):
+        yield FakeClient()
+
+    monkeypatch.setattr(cli, "base_session", fake_session)
+    monkeypatch.setattr(cli, "pause", lambda *_: None)
+    argv = ["region-refresh", "--sources", str(sources), "--products", str(prods), "--out", str(tmp_path / "out")]
+    return s3, calls, argv, published
+
+
+def test_region_refresh_dry_run_changes_nothing(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, published = _region_env(monkeypatch, tmp_path, kanto_old="約300件")
+    assert cli.main(argv + ["--dry-run", "--item", "関東"]) == 0
+    out = capsys.readouterr().out
+    assert calls == [] and published == [] and ".base-sync/state.json" not in s3.objs
+    assert "関東地方(商品 111)" in out and "店舗 300(Yahoo!ショッピング 200 / カラーミーショップ 100)" in out and "約300件" in out
+    assert "¥25000 → ¥200" in out  # 300件 × 0.7 = 210円 → 100円単位で切り捨て
+    assert "近畿地方(商品" not in out and (tmp_path / "out" / "images" / "111.png").exists()  # --item で絞った関東だけ処理
+    assert "Y社1" not in out and "03-1-" not in out  # 店舗の情報はログに出さない
+
+
+def test_region_refresh_merges_three_malls_replaces_everything_then_skips(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, published = _region_env(monkeypatch, tmp_path, kanto_old="約300件")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "gh_output"))
+    assert cli.main(argv + ["--force", "--item", "関東"]) == 0  # 近畿は約14,000件 → 約150件で件数ガードに掛かるので、関東だけ
+    assert [c[0] for c in calls] == ["replace", "update", "verify"] and all(c[1] == "111" for c in calls)
+    rep, upd = calls[0], calls[1]
+    assert rep[2].startswith("法人名簿_関東地方_") and rep[2].endswith(".zip")
+    lines = rep[3].splitlines()
+    assert lines[0].startswith("取得元,都道府県,URL") and len(lines) == 1 + 300  # Yahoo は1店舗1行(400行→200)+ カラーミー100
+    assert lines[1].split(",")[0] == "Yahoo!ショッピング" and lines[-1].split(",")[0] == "カラーミーショップ" and "神奈川県" in lines[-1]  # 北から順(東京→神奈川)
+    assert upd[2] == "関東地方　法人名簿データ(CSVデータ/約300件)" and upd[4] == 200
+    assert "Yahoo!ショッピング、カラーミーショップ、au PAY マーケットのデータを、1つのCSV" in upd[3] and "東京都、神奈川県のデータを含んでいます" in upd[3]
+    assert "データ取得日 Yahoo!ショッピング 2026.12.01" in upd[3] and "sample_region_kanto.csv" in upd[3]
+    assert published[0][0] == "sample_region_kanto.csv" and len(published[0][1].splitlines()) == 6  # ヘッダー+上から5件
+    assert "関東" in capsys.readouterr().out
+    # 反映済み → 次の確認では更新なし、実行しても何もしない
+    out = tmp_path / "gh_output"; out.write_text("")
+    assert cli.main(argv + ["--check", "--item", "関東"]) == 0 and "pending=0" in out.read_text()
+    calls.clear()
+    assert cli.main(argv + ["--item", "関東"]) == 0 and calls == []
+
+
+def test_region_refresh_force_passes_count_guard_and_includes_au_pay(monkeypatch, tmp_path):
+    s3, calls, argv, published = _region_env(monkeypatch, tmp_path, kanto_old="約300件")
+    assert cli.main(argv + ["--item", "近畿", "--force"]) == 0  # 約14,000件 → 約200件でも、force なら通る
+    rep, upd = calls[0], calls[1]
+    assert rep[1] == "222" and len(rep[3].splitlines()) == 1 + 150 and rep[3].splitlines()[1].startswith("au PAY マーケット,大阪府,")
+    assert upd[2] == "近畿地方　法人名簿データ(CSVデータ/約200件)" and upd[4] == 100  # 150店舗 → 約200件 × 0.7 = 140円 → 100円
+
+
+def test_region_refresh_count_guard_blocks_big_changes_unless_forced(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, published = _region_env(monkeypatch, tmp_path, kanto_old="約300件")
+    assert cli.main(argv + ["--item", "近畿"]) == 1
+    out = capsys.readouterr().out
+    assert "大きく変わります" in out and calls == [] and ".base-sync/state.json" not in s3.objs
+
+
+def test_region_refresh_auto_skips_unchanged_and_updates_changed(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, _ = _region_env(monkeypatch, tmp_path, kanto_old="約300件")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "gh_output"))
+    assert cli.main(argv + ["--item", "関東"]) == 0
+    key = "shops/colorme/colorme_latest.csv"
+    data = s3.objs[key][0]
+    calls.clear()
+    s3.put(key, data, etag="rewritten")  # S3 のファイルが作り直されただけ
+    assert cli.main(argv + ["--auto", "--item", "関東"]) == 0
+    assert calls == [] and "データの中身は前回と同じ" in capsys.readouterr().out
+    s3.put(key, data + "https://c/new,新社,,神奈川県川崎市,,新,,責任,044-1,n@x.jp,\r\n".encode("utf-8"), etag="changed")  # 1店舗増えた
+    assert cli.main(argv + ["--auto", "--item", "関東"]) == 0
+    assert [c[0] for c in calls] == ["replace", "update", "verify"] and "新社" in calls[0][3]
+
+
+def test_region_refresh_check_reports_pending_without_touching_anything(monkeypatch, tmp_path):
+    s3, calls, argv, published = _region_env(monkeypatch, tmp_path)
+    out = tmp_path / "gh_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert cli.main(argv + ["--check"]) == 0
+    assert "pending=1" in out.read_text() and calls == [] and published == [] and not (tmp_path / "out" / "images").exists()
+
+
+def test_region_refresh_refuses_item_that_is_not_that_region(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, _ = _region_env(monkeypatch, tmp_path)
+    p = tmp_path / "p.csv"
+    p.write_text("region,base_item_id,file_stem,slug,price\n関東,999,法人名簿_関東地方,kanto,rate:0.7/100\n", encoding="utf-8")
+    assert cli.main(argv + ["--item", "関東", "--force"]) == 1
+    assert "関東地方の商品ではないようです" in capsys.readouterr().out and calls == []

@@ -233,6 +233,30 @@ class YahooProduct:
         return self.base_item_id or f"new_{self.slug or self.group}"
 
 
+def parse_price(raw: str) -> tuple[int | None, tuple]:
+    """price 列の書き方 → (固定の価格 or None, (単価の分子, 分母, 切り捨ての単位))。
+
+    auto = 件数×0.7円を100円単位で切り捨て / rate:単価/単位(例 rate:0.45/1000 = 件数×0.45円を1000円単位で切り捨て) / 数字 = その金額で固定。
+    """
+    from fractions import Fraction
+
+    raw = raw.replace(",", "").strip()
+    if raw == "auto":
+        return None, (7, 10, 100)
+    if raw.isdigit():
+        return int(raw), (7, 10, 100)
+    if raw.startswith("rate:"):
+        try:
+            unit, step = raw[5:].split("/")
+            fr = Fraction(unit)
+            if fr <= 0 or int(step) <= 0:
+                raise ValueError
+            return None, (fr.numerator, fr.denominator, int(step))
+        except (ValueError, ZeroDivisionError):
+            raise ProductError(f"price の rate:単価/単位 の書き方が不正です: {raw!r}") from None
+    raise ProductError(f"price は数字、auto、rate:単価/単位 のいずれかです: {raw!r}")
+
+
 def load_yahoo_products(path: str) -> list[YahooProduct]:
     from .images import DEFAULT_THEME, THEMES
 
@@ -246,17 +270,12 @@ def load_yahoo_products(path: str) -> list[YahooProduct]:
         item_id = rec.get("base_item_id", "")
         raw_price = rec.get("price", "").replace(",", "")
         slug = rec.get("slug", "")
-        rate = (7, 10, 100)
-        if raw_price.startswith("rate:"):  # 例: rate:0.45/1000 = 件数×0.45円を1000円単位で切り捨て
-            try:
-                from fractions import Fraction
-
-                unit, step = raw_price[5:].split("/")
-                fr = Fraction(unit)
-                rate = (fr.numerator, fr.denominator, int(step))
-                raw_price = "auto"
-            except (ValueError, ZeroDivisionError):
-                raise ProductError(f"{path} {n} 行目: price の rate:単価/単位 の書き方が不正です: {raw_price!r}") from None
+        try:
+            fixed, rate = parse_price(raw_price)
+        except ProductError as e:
+            raise ProductError(f"{path} {n} 行目: {e}") from None
+        if fixed is None:
+            raw_price = "auto"
         if not group or not (raw_price == "auto" or raw_price.isdigit()):
             raise ProductError(f"{path} {n} 行目: group と price(数字、auto、rate:単価/単位)は必須です")
         if item_id and not item_id.isdigit():

@@ -207,6 +207,20 @@ S3 の `shops/yahoo/yahoo_latest.csv`(店舗×カテゴリーの行)から、`co
 - 失敗したときは、その実行が失敗(赤)になり、GitHub から通知が来ます。BASE のログインが切れたときは、手元で `login-local --upload` をやり直してください。
 - 自動で入れ替えたくない商品がある間は、`config/yahoo_products.csv` / `config/mapping.csv` からその行を外してください。
 
+## 地方別商品の差し替え(`region-refresh`)
+
+Yahoo!ショッピング・カラーミーショップ・au PAY マーケットの CSV(`config/region_sources.csv`)を、**住所の都道府県で地方に分けて1つの CSV にまとめ**、
+`config/regions.csv` の地方別商品(北海道・東北 / 関東 / 中部 / 近畿 / 中国 / 四国 / 九州・沖縄)のデータ(ZIP)・商品画像・商品名(約N件)・価格・説明文を差し替えます。
+GitHub Actions の「地方別の商品」から手動でも実行できます(`dry_run` 既定オン)。
+
+- 地方の分け方: 新潟県は中部、三重県は近畿(既存商品の説明文のとおり)。住所の先頭の都道府県で判定し、判定できない店舗(海外・住所なし等)は載せません(件数はログに出ます)。
+- 1店舗 = 1行(モールと URL で重複を除く。Yahoo は1店舗が複数カテゴリーに出るので「カテゴリー」列に ` | ` でつなぐ)。同じ会社が複数のモールに出店している場合は、モールごとに別の行です(「取得元」列で区別)。
+- CSV の列: 取得元・都道府県・URL・会社名（商号）・郵便番号・住所・代表者・ストア名・ストア名（フリガナ）・運営責任者・お問い合わせ電話番号・お問い合わせメールアドレス・カテゴリー(全行が空欄の列は除く)。北から順に並びます。
+- 価格 = 件数(100件単位に四捨五入)×**0.7円**を100円単位で切り捨て(`regions.csv` の `price`。`rate:単価/単位` か固定の数字に変えられます)。
+- 安全装置: 件数が今の商品名の約0.5〜3倍の範囲を外れると止まります(取得元のデータ欠けの検知)。確認のうえ `force` で通せます。
+- **自動**: `.github/workflows/region.yml` が毎時57分(UTC)に3つの S3 ファイルを確認し、どれか1つでも更新されていたら地方別の商品を自動で入れ替えます。地方ごとのデータの中身が前回と同じなら、BASE は触りません。
+- モールを増やすときは `config/region_sources.csv` に1行足すだけです(列に URL と 住所 があること)。
+
 ## 構成
 ```
 src/base_sync/
@@ -217,9 +231,12 @@ src/base_sync/
   cli.py          plan / run / keepalive / inspect / login-local / images
   images.py       商品画像の生成(simple / modern)
   products.py     新規商品の準備(件数・金額・画像・商品情報)
+  yahoo.py        Yahoo のカテゴリー別商品(グループ分け・ZIP・商品名/説明文)
+  regions.py      地方別商品(住所→都道府県→地方、複数モールの統合)
 config/mapping.csv   対応表
 config/images.csv    商品画像の定義
 config/products.csv  新規商品の定義(prepare 用)
+config/regions.csv / region_sources.csv  地方別商品と、そのデータの取得元
 .github/workflows/sync.yml
 tests/
 ```
