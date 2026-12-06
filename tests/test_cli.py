@@ -313,3 +313,36 @@ def test_yahoo_refresh_zip_to_s3_uploads_only_zip_and_touches_nothing_else(monke
     out = capsys.readouterr().out
     assert calls == [] and published == [] and ".base-sync/state.json" not in s3.objs  # BASE も状態ファイルも触らない
     assert "会社1" not in out and "03-0000" not in out
+
+
+def test_yahoo_refresh_check_reports_pending_without_touching_anything(monkeypatch, tmp_path):
+    s3, calls, argv, _, published = _yahoo_env(monkeypatch, tmp_path)
+    out = tmp_path / "gh_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert cli.main(argv + ["--check"]) == 0
+    assert "pending=1" in out.read_text() and calls == [] and published == [] and ".base-sync/state.json" not in s3.objs
+    assert not (tmp_path / "out" / "images").exists()  # ダウンロードも画像作成もしない
+    assert cli.main(argv) == 0  # 実際に反映すると、次の確認では pending=0
+    out.write_text("")
+    assert cli.main(argv + ["--check"]) == 0 and "pending=0" in out.read_text()
+
+
+def test_yahoo_refresh_auto_skips_unchanged_content_and_updates_changed_content(monkeypatch, tmp_path, capsys):
+    s3, calls, argv, _, _ = _yahoo_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "gh_output"))
+    assert cli.main(argv) == 0  # 最初の反映(指紋を記録)
+    key = "shops/yahoo/yahoo_latest.csv"
+    data = s3.objs[key][0]
+    # S3 のファイルが作り直された(etag が変わった)だけで中身は同じ → BASE を触らない
+    calls.clear()
+    s3.put(key, data, etag="rewritten")
+    assert cli.main(argv + ["--auto"]) == 0
+    assert calls == [] and "データの中身は前回と同じ" in capsys.readouterr().out
+    out = tmp_path / "gh_output2"; monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert cli.main(argv + ["--check"]) == 0 and "pending=0" in out.read_text()  # etag が記録され、次の確認では更新なし
+    # 中身が変わった(ファッションに1店舗増えた) → そのファッションだけ差し替える
+    row = "https://s/new,新店,〒1,住所,代表,新,テン,責任,03-0000-9999,n@x.jp,メンズファッション/その他\r\n"
+    s3.put(key, data + row.encode("utf-8"), etag="changed")
+    assert cli.main(argv + ["--auto"]) == 0
+    replaced = [c for c in calls if c[0] == "replace"]
+    assert [c[1] for c in replaced] == ["999", "888"]  # ファッションと全件(全件にも1店舗増えた)。嗜好品・食品などは変わらない
