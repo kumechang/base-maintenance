@@ -15,6 +15,9 @@ on:
         description: "true=公開状態で登録 / false=非公開で登録(既定。確認してから BASE 管理画面で公開してください)"
         type: boolean
         default: false
+      only:
+        description: "この slug の商品だけを対象にする(例: shopify)。空欄なら products.csv の全商品"
+        required: false
 
 # 同時に2つ走らせない(二重登録・状態ファイルの競合を防ぐ)
 concurrency:
@@ -58,9 +61,11 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "$PUBLISH" = "true" ]; then ARGS+=(--publish); fi
           if [ "$UPDATE" = "true" ]; then ARGS+=(--update); fi
+          if [ -n "$ONLY" ]; then ARGS+=(--only "$ONLY"); fi
           python -m base_sync register "${ARGS[@]}"
         env:
           PYTHONPATH: src
           DRY_RUN: ${{ inputs.dry_run }}
           PUBLISH: ${{ inputs.publish }}
           UPDATE: ${{ inputs.update }}
+          ONLY: ${{ inputs.only }}

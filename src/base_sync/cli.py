@@ -279,6 +279,12 @@ def cmd_register(args) -> int:
         print(f"エラー: {e}")
         return 2
     todo = []
+    only = (getattr(args, "only", "") or "").strip()
+    if only:
+        infos = [i for i in infos if i["slug"] == only]
+        if not infos:
+            print(f"エラー: slug {only!r} の商品が {args.spec} にありません")
+            return 2
     for info in infos:
         done = state.registered.get(info["slug"])
         if done and getattr(args, "update", False):
@@ -1193,6 +1199,7 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--dry-run", action="store_true", help="登録内容の確認のみ。BASE には何も登録しない")
     rg.add_argument("--update", action="store_true", help="登録済みの商品も、説明文・カテゴリを最新の内容に更新する")
     rg.add_argument("--publish", action="store_true", help="公開状態で登録する(既定は非公開)")
+    rg.add_argument("--only", default="", help="この slug の商品だけを対象にする(省略時は products.csv の全商品)")
     rg.set_defaults(func=cmd_register)
     it = sub.add_parser("items", help="BASE の商品一覧と詳細を読む(読み取りのみ)")
     it.add_argument("--category", default="", help="このカテゴリ名を含む商品だけ詳細(説明文つき)を表示")
