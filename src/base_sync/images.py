@@ -32,6 +32,8 @@ THEMES = {
                    glow2="255,90,200", tint="#e2d4ff"),
     "crimson": dict(bg=("#1a0509", "#3a0d18", "#240a1a"), accent="#ff4d6d", rgb="255,77,109", light="#ffc2cf", dark="#d6204a",
                     glow2="255,140,60", tint="#ffd5dc"),
+    "lime": dict(bg=("#0b1204", "#1c2a07", "#141f06"), accent="#a8e03a", rgb="168,224,58", light="#eeffc4", dark="#6aa31a",
+                 glow2="120,200,60", tint="#e1f5b5"),
 }
 DEFAULT_THEME = "orange"
 

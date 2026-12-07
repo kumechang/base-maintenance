@@ -10,6 +10,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
@@ -87,6 +88,35 @@ def filled_columns(path: Path) -> list[str]:
     return [h for h, ok in zip(header, seen) if ok and h]
 
 
+def fill_rates(path: Path) -> tuple[int, dict[str, int]]:
+    """(データ行数, 列名 → 値が入っている行数)。全行を1回だけ読む。"""
+    enc, _, _ = _detect(path)
+    with open(path, encoding=enc, newline="") as f:
+        reader = csv.reader(f)
+        header = [c.strip() for c in next(reader, [])]
+        filled = [0] * len(header)
+        rows = 0
+        for row in reader:
+            if not any(c.strip() for c in row):
+                continue
+            rows += 1
+            for i, c in enumerate(row[: len(header)]):
+                if c.strip():
+                    filled[i] += 1
+    return rows, {h: n for h, n in zip(header, filled) if h}
+
+
+def unit_rate(text: str) -> tuple[int, int]:
+    """「0.45」のような単価(円/件)を、誤差の出ない整数の分数 (分子, 分母) にする。"""
+    try:
+        fr = Fraction(text.strip())
+    except (ValueError, ZeroDivisionError):
+        raise ProductError(f"unit_price は 0.45 のような数字で指定してください: {text!r}") from None
+    if fr <= 0:
+        raise ProductError(f"unit_price は0より大きい数字で指定してください: {text!r}")
+    return fr.numerator, fr.denominator
+
+
 def make_sample_csv(src: Path, dest: Path, n_rows: int = 5) -> int:
     """CSV の先頭 n_rows 件(ヘッダー行+データ行)を、元と同じ文字コード・BOM・改行で書き出す。"""
     enc, bom, newline = _detect(src)
@@ -140,6 +170,8 @@ class ProductSpec:
     category: str = ""  # BASE の既存カテゴリ名(任意。画面上のカテゴリ名と完全一致。未作成のカテゴリは作れません)
     theme: str = DEFAULT_THEME  # 商品画像の配色(images.THEMES のキー)。データ取得元ごとに変えると取得元の違いが伝わる
     price: int = 0  # 0 = 件数×0.7円(100円単位で切り捨て)。1以上ならその金額で固定(件数が大きく変わらない間は価格を動かさない商品用)
+    unit_price: str = ""  # 例: 0.45。price が 0 のとき、表示する件数(約N件)×この単価を 100円単位で切り捨てる。空欄なら 件数×0.7円
+    note: str = ""  # 説明文の「■ご注意」に載せる文章(例: 情報の網羅性が他のリストより低いこと)。載せると主な項目の入力率も自動で付く
 
 
 def load_products(path: str) -> list[ProductSpec]:
@@ -171,8 +203,14 @@ def load_products(path: str) -> list[ProductSpec]:
             raise ProductError(f"{path} {n} 行目: price は数字で指定してください") from None
         if fixed_price < 0:
             raise ProductError(f"{path} {n} 行目: price は0以上で指定してください")
+        unit = rec.get("unit_price", "")
+        if unit:
+            try:
+                unit_rate(unit)
+            except ProductError as e:
+                raise ProductError(f"{path} {n} 行目: {e}") from None
         out.append(ProductSpec(rec["s3_key"], rec["source"], rec["name"], rec.get("format") or "CSV", slug,
-                               upload_name, stock, sample_name, rec.get("category", ""), theme, fixed_price))
+                               upload_name, stock, sample_name, rec.get("category", ""), theme, fixed_price, unit, rec.get("note", "")))
     return out
 
 
@@ -190,7 +228,17 @@ def jp_date(d) -> str:
     return f"{d.year}年{d.month}月{d.day}日"
 
 
-def build_description(p: ProductSpec, count: int, columns: list[str], acquired=None, sample_link: str = "") -> str:
+COVERAGE_COLUMNS = ("会社名（商号）", "住所", "お問い合わせ電話番号", "お問い合わせメールアドレス")  # 入力率を載せる主な項目
+
+
+def coverage_text(rows: int, rates: dict[str, int]) -> str:
+    """主な項目の入力率(例: 会社名（商号）31% / 住所 29%)。説明文の「■ご注意」に載せる。"""
+    items = [f"{c} {rates[c] * 100 // rows}%" for c in COVERAGE_COLUMNS if c in rates and rows]
+    return " / ".join(items)
+
+
+def build_description(p: ProductSpec, count: int, columns: list[str], acquired=None, sample_link: str = "",
+                      coverage: str = "") -> str:
     """既存商品(中国地方など)の説明文の構成に合わせる: 概要 → 含まれている項目 → 商品送付方法 → 注記。
 
     データ取得日は、概要の直後の行に「（データ取得日 2026.12.01）」の形で入れる。
@@ -199,6 +247,9 @@ def build_description(p: ProductSpec, count: int, columns: list[str], acquired=N
     if acquired:
         intro += f"\n（データ取得日 {acquired.strftime('%Y.%m.%d')}）"
     parts = [intro]
+    if p.note:
+        note = p.note + (f"\n主な項目の入力率(全{approx_count(count):,}件中): {coverage}" if coverage else "")
+        parts.append("■ご注意(情報の網羅性について)\n" + note)
     if columns:
         parts.append("■データに含まれている項目\n" + "\n".join(columns))
     if sample_link:
@@ -215,7 +266,17 @@ def build_info(p: ProductSpec, local: Path, obj, out_dir: Path, sample_bucket: s
     header_cols = read_header(local)
     columns = filled_columns(local)  # 全行が空欄の列は説明文に載せない
     empty_cols = [c for c in header_cols if c not in columns]
-    price = p.price or compute_price(count)
+    if p.price:
+        price = p.price
+    elif p.unit_price:
+        num, den = unit_rate(p.unit_price)
+        price = approx_count(count) * num // den // PRICE_STEP * PRICE_STEP  # 画像・商品名に出る「約N件」×単価
+    else:
+        price = compute_price(count)
+    coverage = ""
+    if p.note:
+        rows, rates = fill_rates(local)
+        coverage = coverage_text(rows, rates)
     acquired = acquired_date(obj.last_modified)
     if price <= 0:
         raise ProductError(f"{obj.key}: 件数 {count} では金額が 0 円になります(143件未満)")
@@ -234,7 +295,7 @@ def build_info(p: ProductSpec, local: Path, obj, out_dir: Path, sample_bucket: s
         "count": count, "count_display": approx_count(count), "price": price,
         "columns": columns,
         "acquired_on": acquired.isoformat(),
-        "description": build_description(p, count, columns, acquired, link),
+        "description": build_description(p, count, columns, acquired, link, coverage),
         "s3_key": obj.key, "s3_etag": obj.etag,
         "csv_filename": p.upload_name,
         "image": "image.png",

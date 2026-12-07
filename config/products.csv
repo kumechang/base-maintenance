@@ -8,10 +8,13 @@
 # stock  : (任意) BASE の在庫数。省略時 9999
 # category : (任意) BASE にあるカテゴリ名(画面の表示と完全一致。事前に BASE 管理画面で作成が必要)
 # price  : (任意) 数字を書くとその金額で固定。省略すると 件数×0.7円(100円単位で切り捨て)。件数が大きく変わらない間は動かしたくない商品用
-# theme  : (任意) 商品画像の配色。orange(既定) / ana(青) / green / purple / crimson。データ取得元ごとに変えると取得元の違いが伝わります
+# theme  : (任意) 商品画像の配色。orange(既定) / ana(青) / green / purple / crimson / lime。データ取得元ごとに変えると取得元の違いが伝わります
+# unit_price : (任意) 例 0.45。price が空欄のとき、商品名・画像に出る「約N件」×この単価(円/件)を100円単位で切り捨てた金額にする。空欄なら 0.7円
+# note   : (任意) 説明文の「■ご注意(情報の網羅性について)」に載せる文章。書くと、会社名・住所・電話・メールの入力率も自動で追記される
 #
 # S3 のキーは S3_PREFIX(既定 shops/)を含めた完全なキーで書きます。
 # `<prefix>/<モール>/<モール>_latest.csv` が常に最新、`<モール>_YYYYMMDD.csv` が履歴です。
-s3_key,source,name,format,slug,upload_name,stock,category,theme,price
+s3_key,source,name,format,slug,upload_name,stock,category,theme,price,unit_price,note
 shops/aupay/aupay_latest.csv,au PAY マーケット,法人名簿全件データ,CSV,au,,,au PAY マーケット,orange,
 shops/colorme/colorme_latest.csv,カラーミーショップ,法人名簿全件データ,CSV,colorme,colorme.csv,,カラーミーショップ,green,11000
+shops/shopify/shopify_latest.csv,Shopify,法人名簿全件データ,CSV,shopify,shopify.csv,,,lime,,0.45,"Shopify で運営されているストアは、会社名・住所などの情報を公開していないストアも多く、他のモールのリストに比べて情報の網羅性が低くなっています。そのため、他のリストより抑えた単価(1件あたり0.45円)で販売しています。"
