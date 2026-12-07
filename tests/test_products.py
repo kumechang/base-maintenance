@@ -205,3 +205,36 @@ def test_fixed_price_overrides_formula_and_repo_config_is_valid(tmp_path):
     ps = {p.slug: p for p in load_products(str(root / "products.csv"))}
     assert ps["colorme"].price == 11000 and ps["colorme"].upload_name == "colorme.csv" and ps["au"].price == 0
     assert "shops/colorme/colorme_latest.csv,65002994,colorme.csv" in (root / "mapping.csv").read_text(encoding="utf-8")
+
+
+def test_unit_price_and_note_in_description_and_price(tmp_path):
+    from base_sync.products import ProductSpec, build_description, coverage_text, fill_rates, load_products, unit_rate
+    assert unit_rate("0.45") == (9, 20)
+    with pytest.raises(Exception):
+        unit_rate("abc")
+    f = tmp_path / "s.csv"
+    f.write_bytes("URL,会社名（商号）,住所,代表者\r\nhttps://a,A社,東京,\r\nhttps://b,,,\r\nhttps://c,C社,,\r\nhttps://d,,,\r\n".encode("utf-8-sig"))
+    rows, rates = fill_rates(f)
+    assert rows == 4 and rates["会社名（商号）"] == 2 and rates["住所"] == 1 and rates["代表者"] == 0
+    cov = coverage_text(rows, rates)
+    assert cov == "会社名（商号） 50% / 住所 25%"
+    p = ProductSpec("k", "Shopify", "法人名簿全件データ", "CSV", "shopify", note="網羅性が低いです。")
+    d = build_description(p, 8859, ["URL"], None, "", cov)
+    assert "■ご注意(情報の網羅性について)\n網羅性が低いです。\n主な項目の入力率(全8,900件中): 会社名（商号） 50% / 住所 25%" in d
+    assert d.index("■ご注意") < d.index("■データに含まれている項目")
+    assert "■ご注意" not in build_description(ProductSpec("k", "au", "x", "CSV", "au"), 8859, ["URL"])
+    spec = tmp_path / "p.csv"
+    spec.write_text('s3_key,source,name,unit_price,note\nk,Shopify,x,0.45,"a,b"\n', encoding="utf-8")
+    [lp] = load_products(str(spec))
+    assert lp.unit_price == "0.45" and lp.note == "a,b" and lp.price == 0
+
+
+def test_prepare_prices_by_unit_price_on_displayed_count(tmp_path):
+    s3 = FakeS3()
+    body = ("URL,会社名（商号）,住所\r\n" + "".join(f"https://x/{i},c,t\r\n" for i in range(8859))).encode("utf-8-sig")
+    s3.put("csv/sh.csv", body)
+    spec = tmp_path / "p.csv"
+    spec.write_text("s3_key,source,name,format,slug,unit_price,note\ncsv/sh.csv,Shopify,法人名簿全件データ,CSV,sh,0.45,注意\n", encoding="utf-8")
+    [info] = prepare_all(s3, "b", str(spec), tmp_path / "out", "listshop-sample", "ap-northeast-1")
+    assert info["count_display"] == 8900 and info["price"] == 4000  # 8,900 × 0.45 = 4,005 → 4,000
+    assert "■ご注意" in info["description"] and "会社名（商号） 100%" in info["description"]
