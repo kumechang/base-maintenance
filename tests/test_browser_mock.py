@@ -12,10 +12,13 @@ import pytest
 
 pytest.importorskip("playwright")
 
-STORE = {"file": None, "logged_in": False, "created": None}
+STORE = {"file": None, "logged_in": False, "created": None, "twostep": False, "pending": False}
 
 LOGIN = """<form method=post action=/users/login><input id=mail type=email name=m>
 <input id=pass type=password name=p><button type=submit>ログイン</button></form>"""
+
+CODE_PAGE = """<h1>認証コードを入力</h1><p>登録のメールアドレス(a@example.com)に 987654 を送りました</p>
+<form method=post action=/users/verify><input name=code inputmode=numeric maxlength=6><button type=submit>認証する</button></form>"""
 
 EDIT = """<h1>商品編集</h1>
 <section><h2>商品画像</h2><input type=file accept="image/*" id=img></section>
@@ -104,6 +107,15 @@ class H(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
             STORE["created"] = json.loads(self.rfile.read(n).decode())
             return self._send("ok")
+        if self.path.startswith("/users/verify"):
+            n = int(self.headers.get("Content-Length", 0))
+            if "code=123456" in self.rfile.read(n).decode():
+                STORE["logged_in"], STORE["pending"] = True, False
+                return self._send("", 302, {"Location": "/"})
+            return self._send(CODE_PAGE)
+        if STORE["twostep"]:  # パスワード後にメール認証コードの入力を求める
+            STORE["pending"] = True
+            return self._send(CODE_PAGE)
         STORE["logged_in"] = True
         self._send("", 302, {"Location": "/"})
 
@@ -140,7 +152,7 @@ def server(monkeypatch):
     srv = HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setenv("BASE_ADMIN_ORIGIN", f"http://127.0.0.1:{srv.server_port}")
-    STORE.update(file=None, logged_in=False, created=None)
+    STORE.update(file=None, logged_in=False, created=None, twostep=False, pending=False)
     yield
     srv.shutdown()
 
@@ -427,3 +439,142 @@ def test_idle_wait_timeout_does_not_stop_processing(capsys):
     c.page = Page()
     c._idle()  # 例外にならない
     assert "先へ進みます" in capsys.readouterr().out
+
+
+class _FakeMail:
+    def __init__(self, text="認証コードは 123456 です", links=()):
+        from base_sync.mail import Mail
+        self.mail = Mail("【BASE】認証コード", "BASE <no-reply@thebase.in>", text, 0, list(links))
+        self.waited = 0
+
+    def wait_for_login_mail(self, since, timeout=150, interval=6):
+        self.waited += 1
+        return self.mail
+
+
+def _client(tmp_path, monkeypatch, mail):
+    import importlib
+    from base_sync import base_client
+    importlib.reload(base_client)
+    monkeypatch.setenv("BASE_EMAIL", "a@example.com")
+    monkeypatch.setenv("BASE_PASSWORD", "pw")
+    return base_client
+
+
+def test_login_with_mail_enters_code_automatically(server, tmp_path, monkeypatch, capsys):
+    base_client = _client(tmp_path, monkeypatch, None)
+    STORE["twostep"] = True
+    with base_client.browser_session() as page:
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        c.mail = _FakeMail()
+        assert c.can_auto_login()
+        c.login_with_mail()
+        c.ensure_session()
+    out = capsys.readouterr().out
+    assert "自動ログイン: OK" in out and c.mail.waited == 1
+    assert "a@example.com" not in out and "987654" not in out and "123456" not in out  # メールアドレス・コードはログに出さない
+    assert "[login:step1]" in out
+
+
+def test_login_with_mail_without_code_field_or_link_fails(server, tmp_path, monkeypatch):
+    base_client = _client(tmp_path, monkeypatch, None)
+    STORE["twostep"] = True
+    with base_client.browser_session() as page:
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        c.mail = _FakeMail(text="コードはありません")
+        with pytest.raises(base_client.LoginError, match="見つかりません"):
+            c.login_with_mail()
+
+
+def test_login_with_mail_requires_settings(server, tmp_path, monkeypatch):
+    base_client = _client(tmp_path, monkeypatch, None)
+    monkeypatch.delenv("BASE_PASSWORD")
+    for k in ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    with base_client.browser_session() as page:
+        c = base_client.BaseClient(page, tmp_path / "debug")
+        assert not c.can_auto_login()
+        with pytest.raises(base_client.LoginError, match="設定が足りません"):
+            c.login_with_mail()
+
+
+def test_write_forbidden_triggers_relogin_and_one_retry(tmp_path, monkeypatch, capsys):
+    from base_sync import base_client
+
+    class Dummy:
+        def __init__(self, relogin_ok=True):
+            self.calls, self.logins, self.ok = 0, 0, relogin_ok
+
+        def can_auto_login(self):
+            return self.ok
+
+        def login_with_mail(self):
+            self.logins += 1
+
+        @base_client.retry_after_reauth
+        def save(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise base_client.WriteForbidden("403")
+            return "saved"
+
+    d = Dummy()
+    assert d.save() == "saved" and d.calls == 2 and d.logins == 1
+    d2 = Dummy(relogin_ok=False)
+    with pytest.raises(base_client.WriteForbidden):
+        d2.save()
+    assert d2.calls == 1 and d2.logins == 0
+
+
+def test_base_session_logs_in_again_automatically_when_session_is_gone_or_expired(server, tmp_path, monkeypatch, capsys):
+    import importlib
+    from base_sync import base_client, cli, mail
+    from tests.fakes import FakeS3
+    importlib.reload(base_client)
+    monkeypatch.setattr(cli, "BaseClient", base_client.BaseClient)
+    monkeypatch.setattr(cli, "browser_session", base_client.browser_session)
+    monkeypatch.setattr(cli, "SessionExpired", base_client.SessionExpired)
+    monkeypatch.setattr(cli, "LoginError", base_client.LoginError)
+    monkeypatch.setenv("S3_BUCKET", "b")
+    monkeypatch.setenv("DEBUG_DIR", str(tmp_path / "debug"))
+    monkeypatch.setenv("BASE_EMAIL", "a@example.com")
+    monkeypatch.setenv("BASE_PASSWORD", "pw")
+    fake = _FakeMail()
+    monkeypatch.setattr(mail.GmailReader, "from_env", classmethod(lambda cls: fake))
+    STORE["twostep"] = True
+
+    s3 = FakeS3()  # セッションが S3 に無い
+    with cli.base_session(s3) as client:
+        assert client._logged_in()
+    assert "自動でログインします" in capsys.readouterr().out
+    assert b"cookies" in s3.objs[".base-sync/session.json"][0]  # 入り直したセッションを保存する
+
+    STORE["logged_in"] = False  # 保存済みセッションが期限切れ
+    with cli.base_session(s3) as client:
+        assert client._logged_in()
+    assert "自動でログインし直します" in capsys.readouterr().out
+    assert fake.waited == 2
+
+
+def test_cmd_login_auto_saves_session_or_reports_missing_settings(server, tmp_path, monkeypatch, capsys):
+    import importlib
+    from base_sync import base_client, cli, mail
+    from tests.fakes import FakeS3
+    importlib.reload(base_client)
+    monkeypatch.setattr(cli, "BaseClient", base_client.BaseClient)
+    monkeypatch.setattr(cli, "browser_session", base_client.browser_session)
+    monkeypatch.setattr(cli, "LoginError", base_client.LoginError)
+    s3 = FakeS3()
+    monkeypatch.setattr(cli.boto3, "client", lambda *_: s3)
+    monkeypatch.setenv("S3_BUCKET", "b")
+    monkeypatch.setenv("DEBUG_DIR", str(tmp_path / "debug"))
+    monkeypatch.delenv("BASE_EMAIL", raising=False)
+    monkeypatch.setattr(mail.GmailReader, "from_env", classmethod(lambda cls: None))
+    assert cli.main(["login-auto"]) == 2 and "シークレット" in capsys.readouterr().out
+
+    monkeypatch.setenv("BASE_EMAIL", "a@example.com")
+    monkeypatch.setenv("BASE_PASSWORD", "pw")
+    monkeypatch.setattr(mail.GmailReader, "from_env", classmethod(lambda cls: _FakeMail()))
+    STORE["twostep"] = True
+    assert cli.main(["login-auto"]) == 0
+    assert b"cookies" in s3.objs[".base-sync/session.json"][0]

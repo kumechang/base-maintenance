@@ -5,6 +5,8 @@
   python -m base_sync keepalive             # セッションを使って管理画面を開き、セッションを更新する
   python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
   python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
+  python -m base_sync login-auto            # メール認証まで自動でログインし直して、セッションを S3 に保存(Gmail API 使用)
+  python -m base_sync gmail-auth            # 手元で1回だけ: Gmail の読み取りを許可して、リフレッシュトークンを表示
   python -m base_sync prepare [--spec config/products.csv] [--out products]  # S3のCSVから件数・金額・商品画像を作る
   python -m base_sync register [--dry-run] [--publish]  # 商品を BASE に新規登録(既定は非公開)
   python -m base_sync sample [--rows 5]     # CSV の個人情報を伏せた見本を表示(元の値は出力しない)
@@ -23,7 +25,7 @@ from pathlib import Path, PurePosixPath
 
 import boto3
 
-from .base_client import BaseClient, ExistingItemError, LoginError, browser_session, pause
+from .base_client import BaseClient, ExistingItemError, LoginError, SessionExpired, auto_login_configured, browser_session, pause
 from .mapping import MappingError, MappingRow, load_mapping
 from .s3 import SessionStore, StateStore, download, find_latest, parse_s3_uri
 from .sync import Plan, build_plan, execute
@@ -96,17 +98,30 @@ def base_session(s3):
     store = None if local else session_store(s3)
     with tempfile.TemporaryDirectory(prefix="base-session-") as tmp:
         state_file = local or str(Path(tmp) / "session.json")
+        missing = False
         if local:
             if not Path(local).exists():
                 raise LoginError(f"BASE_SESSION_FILE が見つかりません: {local}")
         elif not store.fetch(state_file):
-            raise LoginError(
-                f"セッションが S3 にありません(s3://{store.bucket}/{store.key})。"
-                "手元で `python -m base_sync login-local --upload` を実行してください。"
-            )
+            if not auto_login_configured():  # ブラウザを開く前に案内する
+                raise LoginError(
+                    f"セッションが S3 にありません(s3://{store.bucket}/{store.key})。"
+                    "手元で `python -m base_sync login-local --upload` を実行してください。"
+                )
+            missing = True
         with browser_session(headless=env("HEADLESS", "1") != "0", storage_state=state_file) as page:
             client = BaseClient(page, Path(env("DEBUG_DIR", "debug")))
-            client.ensure_session()
+            if missing:
+                print("セッションが S3 にないため、自動でログインします")
+                client.login_with_mail()
+            try:
+                client.ensure_session()
+            except SessionExpired:
+                if not client.can_auto_login():
+                    raise
+                print("セッションが切れていたため、自動でログインし直します")
+                client.login_with_mail()
+                client.ensure_session()
             try:
                 yield client
             finally:
@@ -248,6 +263,47 @@ def cmd_login_local(args) -> int:
         print(f"s3://{store.bucket}/{store.key} にアップロードしました")
     else:
         print("S3 の .base-sync/session.json に置いてください(--upload を付けると自動で行います)")
+    return 0
+
+
+def cmd_login_auto(args) -> int:
+    """メール認証まで自動でログインし、保存するセッションを作り直して S3 に置く(手元での login-local の代わり)。"""
+    s3 = boto3.client("s3")
+    with browser_session(headless=True) as page:
+        client = BaseClient(page, Path(env("DEBUG_DIR", "debug")))
+        if not client.can_auto_login():
+            print("エラー: BASE_EMAIL / BASE_PASSWORD / GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN の"
+                  "シークレットがそろっていません")
+            return 2
+        try:
+            client.login_with_mail()
+            client.ensure_session()
+        except LoginError as e:
+            print(f"FAIL  {e}")
+            return 1
+        data = json.dumps(page.context.storage_state())
+    if args.no_upload:
+        print("OK    ログインできました(--no-upload のため S3 には保存していません)")
+        return 0
+    store = session_store(s3)
+    store.store(data.encode("utf-8"))
+    print(f"OK    ログインし直して、セッションを s3://{store.bucket}/{store.key} に保存しました")
+    return 0
+
+
+def cmd_gmail_auth(_args) -> int:
+    """手元PCで1回だけ実行する。Gmail の「読み取り」を許可して、リフレッシュトークン(GitHub のシークレットに登録する値)を表示する。"""
+    from .mail import MailError, authorize_locally
+    cid, sec = env("GMAIL_CLIENT_ID"), env("GMAIL_CLIENT_SECRET")
+    if not (cid and sec):
+        print("エラー: 環境変数 GMAIL_CLIENT_ID と GMAIL_CLIENT_SECRET を設定してから実行してください")
+        return 2
+    try:
+        token = authorize_locally(cid, sec)
+    except MailError as e:
+        print(f"エラー: {e}")
+        return 1
+    print("\nGMAIL_REFRESH_TOKEN に登録する値(他人に見せないでください):\n" + token)
     return 0
 
 
@@ -1189,6 +1245,10 @@ def main(argv: list[str] | None = None) -> int:
     l.add_argument("--out", default="storage_state.json")
     l.add_argument("--upload", action="store_true", help="S3 にもアップロードする(S3_BUCKET と AWS 認証情報が必要)")
     l.set_defaults(func=cmd_login_local)
+    la = sub.add_parser("login-auto", help="メール認証まで自動でログインし直し、セッションを S3 に保存する(Gmail API で認証メールを読む)")
+    la.add_argument("--no-upload", action="store_true", help="ログインできるかの確認だけ(S3 には保存しない)")
+    la.set_defaults(func=cmd_login_auto)
+    sub.add_parser("gmail-auth", help="手元で1回だけ実行: Gmail の読み取りを許可して、リフレッシュトークンを表示する").set_defaults(func=cmd_gmail_auth)
     pr = sub.add_parser("prepare", help="S3 の CSV から件数・金額・商品画像・商品情報を作る")
     pr.add_argument("--spec", default="config/products.csv")
     pr.add_argument("--out", default="products")

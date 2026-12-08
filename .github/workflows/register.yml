@@ -38,6 +38,12 @@ jobs:
       SAMPLE_REGION: ${{ vars.SAMPLE_REGION }}  # 未設定なら ap-northeast-1
       STATE_KEY: ${{ vars.STATE_KEY }}
       SESSION_KEY: ${{ vars.SESSION_KEY }}
+      # 自動ログイン用(未設定なら、これまでどおり手元で login-local が必要)。README「自動ログイン」参照
+      BASE_EMAIL: ${{ secrets.BASE_EMAIL }}
+      BASE_PASSWORD: ${{ secrets.BASE_PASSWORD }}
+      GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+      GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+      GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
       MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
     steps:
       - uses: actions/checkout@v4
