@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / ls=S3 のキー一覧(path に接頭辞。既定 shops/。/ で全体) / analyze=S3 の CSV の構造(path に S3 キー。列名・件数・カテゴリ内訳のみ) / items=BASE の商品一覧(item にカテゴリ名を入れると、そのカテゴリの商品の説明文まで表示)"
+        description: "sync=差し替え実行 / dry-run=S3の確認のみ / inspect=商品編集画面の構造を調べる(初回調整用) / keepalive=セッション確認 / login-auto=メール認証まで自動でログインし直してセッションを保存 / ls=S3 のキー一覧(path に接頭辞。既定 shops/。/ で全体) / analyze=S3 の CSV の構造(path に S3 キー。列名・件数・カテゴリ内訳のみ) / items=BASE の商品一覧(item にカテゴリ名を入れると、そのカテゴリの商品の説明文まで表示)"
         type: choice
-        options: [sync, dry-run, inspect, keepalive, ls, items, analyze, yahoo-stats, segment-stats]
+        options: [sync, dry-run, inspect, keepalive, login-auto, ls, items, analyze, yahoo-stats, segment-stats]
         default: dry-run
       item:
         description: "inspect 用: BASE の商品ID(商品編集ページを調べる)"
@@ -44,6 +44,12 @@ jobs:
       SYNC_PUBLISH: ${{ vars.SYNC_PUBLISH }}    # 0 を設定すると、更新時に公開状態へ切り替えない(既定は公開)
       MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}
       SESSION_KEY: ${{ vars.SESSION_KEY }}
+      # 自動ログイン用(未設定なら、これまでどおり手元で login-local が必要)。README「自動ログイン」参照
+      BASE_EMAIL: ${{ secrets.BASE_EMAIL }}
+      BASE_PASSWORD: ${{ secrets.BASE_PASSWORD }}
+      GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+      GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+      GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
       # 管理画面の作りに合わせて調整が必要な場合のみ設定(README 参照)
       BASE_FILE_INPUT_SELECTOR: ${{ vars.BASE_FILE_INPUT_SELECTOR }}
       BASE_DELETE_FILE_SELECTOR: ${{ vars.BASE_DELETE_FILE_SELECTOR }}
@@ -74,7 +80,7 @@ jobs:
 
       # 2) 対象があるときだけブラウザを用意して実行(何もない回は課金時間をほぼ使わない)
       - name: Playwright のブラウザをインストール
-        if: env.MODE == 'inspect' || env.MODE == 'items' || env.MODE == 'keepalive' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
+        if: env.MODE == 'inspect' || env.MODE == 'items' || env.MODE == 'keepalive' || env.MODE == 'login-auto' || (env.MODE == 'sync' && steps.plan.outputs.pending != '0')
         run: python -m playwright install --with-deps chromium
 
       # 商品画像(件数・金額・取得日入り)を作り直すため、日本語フォントが必要
@@ -129,6 +135,12 @@ jobs:
         env:
           PYTHONPATH: src
           ITEMS_CATEGORY: ${{ inputs.item }}
+
+      - name: 自動ログイン(login-auto。認証メールは Gmail API で読む)
+        if: env.MODE == 'login-auto'
+        run: python -m base_sync login-auto
+        env:
+          PYTHONPATH: src
 
       - name: セッション確認(keepalive)
         if: env.MODE == 'keepalive'
