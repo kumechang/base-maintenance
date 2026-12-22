@@ -1,0 +1,32 @@
+name: S3 の CSV の列名(1行目のみ)
+
+on:
+  workflow_dispatch:
+    inputs:
+      keys:
+        description: "S3 のキー(スペース区切り)"
+        default: "shops/caa/caa_actions_latest.csv shops/caa/caa_matches_latest.csv shops/gov/gov_actions_latest.csv shops/mlit/mlit_actions_latest.csv"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  columns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+      # ログは public。出すのは1行目(列名)だけで、データ行は出さない
+      - env:
+          KEYS: ${{ inputs.keys }}
+        run: |
+          for k in $KEYS; do
+            echo "== $k"
+            aws s3 cp "s3://$S3_BUCKET/$k" - | head -n 1
+          done
