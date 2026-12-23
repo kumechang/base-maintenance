@@ -225,6 +225,7 @@ def gbiz_block(rows: int, rates: dict[str, int]) -> str:
              "会社名と都道府県が一致した法人に、経済産業省の法人情報(gBizINFO)から、法人番号・従業員数・資本金・設立年月日・補助金・特許・商標・届出認定・表彰などの項目を付けています。"
              "一致しない店舗は空欄です。",
              f"入力のある割合(全{rows:,}件中): " + " / ".join(items)]
+    lines.append("出典: 経済産業省 gBizINFO(https://info.gbiz.go.jp/)の情報を、編集・加工して作成しています。")
     if rates.get("処分歴"):
         lines.append("「処分歴」は、消費者庁などが公表した行政処分の事業者名と会社名が一致したものです。名称での照合のため、同名の別会社を含む場合があります。")
     return "\n".join(lines)
