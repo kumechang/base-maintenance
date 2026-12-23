@@ -539,9 +539,9 @@ def cmd_yahoo_refresh(args) -> int:
     import dataclasses
 
     from .images import ImageSpec, render_all
-    from .products import ProductError, acquired_date, approx_count, compute_price, make_sample_csv, publish_sample, read_header, sample_url
-    from .yahoo import (CATEGORY_NAME, FULL_GROUP, build_description, build_title, load_groups, load_yahoo_products,
-                        make_zip, new_description, new_title, split_groups)
+    from .products import ProductError, acquired_date, approx_count, compute_price, fill_rates, make_sample_csv, publish_sample, sample_url
+    from .yahoo import (CATEGORY_NAME, FULL_GROUP, build_description, build_title, gbiz_block, load_groups, load_yahoo_products,
+                        make_zip, new_description, new_title, refresh_columns, split_groups)
 
     s3, bucket, _rows, state = setup()
     try:
@@ -683,10 +683,11 @@ def cmd_yahoo_refresh(args) -> int:
             sample_path = Path(work) / sample_name
             rows = make_sample_csv(part["path"], sample_path, 5)
             link = sample_url(sample_bucket, sample_region, sample_name)
-            cols = [("サブカテゴリー" if c == "カテゴリー" else c) for c in read_header(part["path"])]
+            n_rows, rates = fill_rates(part["path"])
+            cols = [("サブカテゴリー" if c == "カテゴリー" else c) for c, k in rates.items() if k]
             news[t.group] = dict(
                 title=build_title(t.group, n),
-                desc=build_description(t.group, n, date_dot, cols, part["subcategories"], link),
+                desc=build_description(t.group, n, date_dot, cols, part["subcategories"], link, gbiz_block(n_rows, rates)),
                 sample_name=sample_name, sample_path=sample_path, sample_rows=rows, sample_link=link)
         if news and not args.dry_run:
             for g, info in news.items():
@@ -743,6 +744,9 @@ def cmd_yahoo_refresh(args) -> int:
                             raise ProductError(f"商品 {t.base_item_id} は Yahoo!ショッピングの商品ではないようです: {cur['title']!r}")
                         title = new_title(cur["title"], n)
                         desc = new_description(cur["description"], n, date_dot, part["subcategories"])
+                        # 項目の一覧を今のCSVの列に直し、法人情報(gBizINFO・処分歴)の入力率を載せる
+                        n_rows, rates = fill_rates(part["path"])
+                        desc = refresh_columns(desc, [("サブカテゴリー" if c == "カテゴリー" else c) for c, k in rates.items() if k], n_rows, rates)
                         old_price = str(cur["price"]).replace(",", "")
                         print(f"{'DRY  ' if args.dry_run else 'PLAN '} {t.group}(商品 {t.base_item_id}): 店舗 {part['stores']:,} → 約{n:,}件 / "
                               f"サブカテゴリー {len(part['subcategories'])} 種 / {size} / ¥{old_price} → ¥{price:,}")

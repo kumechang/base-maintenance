@@ -129,3 +129,23 @@ def test_new_title_and_description_keep_existing_format():
     assert new_description(new, 9000, "2026.12.03", ["A"]).count("データ取得日") == 1  # 2回目は日付を置き換える
     with pytest.raises(ProductError):
         new_description("件数なし", 1, "2026.12.02", [])
+
+
+def test_refresh_columns_updates_column_list_and_gbiz_rates():
+    from base_sync.yahoo import GBIZ_HEADING, gbiz_block, refresh_columns
+
+    old = ("Yahoo!ショッピング「ファッション」カテゴリに出品している企業のリストです。約5600件のデータが入っているCSVファイルです。\n\n\n"
+           "■データに含まれている項目\nURL\n会社名（商号）\n\n\n■サンプルデータ\nサンプルデータはこちらをクリックしてください。\nhttps://x/sample.csv\n\n\n"
+           "■商品送付方法\n商品購入後、データをダウンロードいただけます。")
+    rates = {"URL": 1000, "会社名（商号）": 1000, "法人番号": 700, "従業員数": 140, "商標件数": 5, "処分歴": 3, "表彰": 0}
+    cols = [c for c, n in rates.items() if n]
+    new = refresh_columns(old, cols, 1000, rates)
+    assert "■データに含まれている項目\nURL\n会社名（商号）\n法人番号\n従業員数\n商標件数\n処分歴\n\n\n" + GBIZ_HEADING in new
+    assert "法人番号 70% / 従業員数 14% / 商標件数 1%未満 / 処分歴 1%未満" in new
+    assert "全1,000件中" in new and "/ 表彰" not in new  # 0件の項目は載せない
+    assert "■サンプルデータ\nサンプルデータはこちらをクリックしてください。\nhttps://x/sample.csv\n\n\n■商品送付方法" in new  # 他の文章は変えない
+    assert refresh_columns(new, cols, 1000, rates) == new  # 2回かけても同じ(入力率の段落は置き換わる)
+    # 項目の段落がない書式は変えない
+    assert refresh_columns("項目なし", cols, 1000, rates) == "項目なし"
+    # gBizINFO の列がなければ段落は付かない
+    assert gbiz_block(1000, {"URL": 1000}) == ""
