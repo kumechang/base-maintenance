@@ -204,6 +204,46 @@ def new_description(old: str, n: int, acquired: str, subcategories: list[str]) -
     return text
 
 
+# ---- 説明文の「項目」と、法人情報(gBizINFO・処分歴)の入力率 ----
+# 入力率を載せる項目(営業で使いやすい順)。全件で埋まっているわけではないので、割合を正直に書く
+GBIZ_HIGHLIGHT = ("法人番号", "社会保険被保険者数", "従業員数", "企業ホームページ", "業種", "設立年月日", "代表者（登記）", "資本金", "売上高",
+                  "補助金件数", "特許件数", "商標件数", "届出・認定", "表彰", "処分歴")
+GBIZ_HEADING = "■法人情報・処分歴の項目と入力率"
+
+
+def _pct(n: int, total: int) -> str:
+    p = n * 100 / total if total else 0
+    return f"{int(p)}%" if p >= 1 else "1%未満"
+
+
+def gbiz_block(rows: int, rates: dict[str, int]) -> str:
+    """法人情報(gBizINFO)と処分歴の項目の入力率の段落。該当する列がCSVになければ空文字。"""
+    items = [f"{c} {_pct(rates[c], rows)}" for c in GBIZ_HIGHLIGHT if rates.get(c)]
+    if not items or not rows:
+        return ""
+    lines = [GBIZ_HEADING,
+             "会社名と都道府県が一致した法人に、経済産業省の法人情報(gBizINFO)から、法人番号・従業員数・資本金・設立年月日・補助金・特許・商標・届出認定・表彰などの項目を付けています。"
+             "一致しない店舗は空欄です。",
+             f"入力のある割合(全{rows:,}件中): " + " / ".join(items)]
+    lines.append("出典: 経済産業省 gBizINFO(https://info.gbiz.go.jp/)の情報を、編集・加工して作成しています。")
+    if rates.get("処分歴"):
+        lines.append("「処分歴」は、消費者庁などが公表した行政処分の事業者名と会社名が一致したものです。名称での照合のため、同名の別会社を含む場合があります。")
+    return "\n".join(lines)
+
+
+def refresh_columns(text: str, columns: list[str], rows: int, rates: dict[str, int]) -> str:
+    """既存の説明文の「■データに含まれている項目」を今のCSVの列に直し、法人情報の入力率の段落を入れ直す(それ以外の文章はそのまま)。
+    項目の段落が見つからない書式のときは、何も変えない。"""
+    text = re.sub(re.escape(GBIZ_HEADING) + r".*?(?:\n\n+|\Z)", "", text, flags=re.S)
+    block = re.compile(r"(■データに含まれている項目\n)(.*?)(\n\n|\Z)", re.S)
+    m = block.search(text)
+    if not m:
+        return text
+    extra = gbiz_block(rows, rates)
+    new = m.group(1) + "\n".join(columns) + (("\n\n\n" + extra) if extra else "") + m.group(3)
+    return text[: m.start()] + new + text[m.end():]
+
+
 from dataclasses import dataclass  # noqa: E402
 
 
@@ -303,8 +343,8 @@ def build_title(group: str, n: int) -> str:
     return f"Yahoo!ショッピング　{group}カテゴリ法人名簿データ(CSVデータ/約{n}件)"
 
 
-def build_description(group: str, n: int, acquired: str, columns: list[str], subcategories: list[str], sample_link: str) -> str:
-    cols = "\n".join(columns)
+def build_description(group: str, n: int, acquired: str, columns: list[str], subcategories: list[str], sample_link: str, gbiz: str = "") -> str:
+    cols = "\n".join(columns) + (f"\n\n\n{gbiz}" if gbiz else "")
     return (
         f"Yahoo!ショッピング「{group}」カテゴリに出品している企業のリストです。約{n}件のデータが入っているCSVファイルです。\n"
         f"（データ取得日 {acquired}）\n\n\n"

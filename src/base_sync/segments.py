@@ -201,6 +201,12 @@ def stats_lines(malls: dict[str, dict[str, Store]], yahoo_label: str, full: dict
 SEP = " | "
 STD_COLS = ["URL", "会社名（商号）", "郵便番号", "住所", "代表者", "ストア名", "ストア名（フリガナ）", "運営責任者",
             "お問い合わせ電話番号", "お問い合わせメールアドレス"]
+# 法人情報(gBizINFO)と処分歴の列。元のCSV(shoplist-crawler が付ける)にあれば、商品のCSVにも付ける。全行が空欄の列は _finish が除く
+GBIZ_COLS = ["法人番号", "従業員数", "社会保険被保険者数", "事業所数", "企業ホームページ", "業種", "設立年月日", "資本金", "代表者（登記）",
+             "財務_事業年度", "売上高", "経常利益", "当期純利益", "純資産額", "総資産額", "従業員数（財務情報）",
+             "平均年齢", "月平均所定外労働時間", "女性労働者の割合", "平均継続勤務年数",
+             "届出・認定", "表彰", "補助金件数", "補助金合計額", "調達件数", "調達合計額", "特許件数", "意匠件数", "商標件数",
+             "処分歴", "処分歴の根拠法令"]
 YAHOO_EXTRA = [("評価平均", "rating_average"), ("評価件数", "rating_count"), ("関連サイト名", "related_site_name"), ("関連サイトURL", "related_site_url")]
 REGION_SLUGS = {"北海道・東北": "hokkaido_tohoku", "関東": "kanto", "中部": "chubu", "近畿": "kinki", "中国": "chugoku", "四国": "shikoku", "九州・沖縄": "kyushu_okinawa"}
 
@@ -223,6 +229,10 @@ def _std(st: Store, genre: str = "") -> list:
     return vals + [cats]
 
 
+def _gbiz(st: Store) -> list:
+    return [st.row.get(c, "") for c in GBIZ_COLS]
+
+
 def _finish(header: list, rows: list, detail: dict | None = None) -> SegmentData:
     """全行が空欄の列は除く。"""
     keep = [i for i in range(len(header)) if any(r[i] for r in rows)]
@@ -233,16 +243,16 @@ def build_popular(yahoo: dict[str, Store], min_count: int, min_avg: float) -> Se
     """評価件数が min_count 以上で、評価平均が min_avg 以上の Yahoo 店舗(評価件数の多い順)。"""
     hits = sorted((s for s in yahoo.values() if popular(s, min_count, min_avg)),
                   key=lambda s: (-to_int(s.extra.get("rating_count", "")), -to_float(s.extra.get("rating_average", "")), s.url))
-    header = STD_COLS + [CATEGORY_COL] + [h for h, _ in YAHOO_EXTRA]
-    return _finish(header, [_std(s) + [s.extra.get(k, "") for _, k in YAHOO_EXTRA] for s in hits])
+    header = STD_COLS + [CATEGORY_COL] + [h for h, _ in YAHOO_EXTRA] + GBIZ_COLS
+    return _finish(header, [_std(s) + [s.extra.get(k, "") for _, k in YAHOO_EXTRA] + _gbiz(s) for s in hits])
 
 
 def build_ownsite(yahoo: dict[str, Store]) -> SegmentData:
     """Yahoo の関連サイト(自社サイト)がある店舗(評価件数の多い順)。"""
     hits = sorted((s for s in yahoo.values() if s.extra.get("related_site_url")),
                   key=lambda s: (-to_int(s.extra.get("rating_count", "")), s.url))
-    header = STD_COLS + [CATEGORY_COL] + [h for h, _ in YAHOO_EXTRA]
-    return _finish(header, [_std(s) + [s.extra.get(k, "") for _, k in YAHOO_EXTRA] for s in hits])
+    header = STD_COLS + [CATEGORY_COL] + [h for h, _ in YAHOO_EXTRA] + GBIZ_COLS
+    return _finish(header, [_std(s) + [s.extra.get(k, "") for _, k in YAHOO_EXTRA] + _gbiz(s) for s in hits])
 
 
 def region_genre_counts(yahoo: dict[str, Store]) -> dict[tuple, int]:
@@ -270,7 +280,7 @@ def build_region_genre(yahoo: dict[str, Store], region: str, genre: str) -> Segm
     for s in hits:
         for n in s.subs.get(genre, []):
             subs[n] = subs.get(n, 0) + 1
-    return _finish(STD_COLS + [CATEGORY_COL], [_std(s, genre) for s in hits],
+    return _finish(STD_COLS + [CATEGORY_COL] + GBIZ_COLS, [_std(s, genre) + _gbiz(s) for s in hits],
                    {"prefs": prefs, "subs": [n for n, _ in sorted(subs.items(), key=lambda kv: (-kv[1], kv[0]))]})
 
 
@@ -281,6 +291,7 @@ def build_multimall(malls: dict[str, dict[str, Store]]) -> SegmentData:
     header = ["会社名（商号）", "都道府県", "出店モール", "出店モール数", "郵便番号", "住所", "代表者", "運営責任者", "お問い合わせ電話番号", "お問い合わせメールアドレス"]
     for lb in labels:
         header += [f"{lb} 店舗URL", f"{lb} ストア名"]
+    header += GBIZ_COLS
     rows = []
     def order(item):
         key, by_mall = item
@@ -298,6 +309,7 @@ def build_multimall(malls: dict[str, dict[str, Store]]) -> SegmentData:
         for lb in labels:
             sts = by_mall.get(lb, [])
             row += [SEP.join(st.url for st in sts), SEP.join(st.row.get("ストア名", "") for st in sts if st.row.get("ストア名", ""))]
+        row += [pick(c) for c in GBIZ_COLS]  # 法人情報は会社ごとの値なので、取得元の順で最初に入っているものを採る
         rows.append(row)
     pairs: dict[str, int] = {}
     for by_mall in ov.values():

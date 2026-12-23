@@ -60,3 +60,28 @@ def test_store_key_matches_different_url_shapes_and_seller_id(tmp_path):
     full = tmp_path / "f.csv"
     full.write_text("seller_id,url,rating_average,rating_count\nabc,https://store.shopping.yahoo.co.jp/abc/info.html,4.9,300\n", encoding="utf-8")
     assert attach_yahoo_full(y, read_yahoo_full(full)) == 1 and popular(y["https://store.shopping.yahoo.co.jp/abc/"], 300, 4.9)
+
+
+def test_segment_csv_carries_gbiz_columns_and_drops_empty_ones(tmp_path):
+    from base_sync.segments import GBIZ_COLS, build_multimall, build_ownsite, build_region_genre
+
+    head = HEAD + ",法人番号,従業員数,商標件数,表彰,処分歴"
+    p = tmp_path / "y.csv"
+    p.write_text("\ufeff" + "\r\n".join([head,
+        "https://y/1,A社,,東京都港区,,店A,,r,1,a@x,食品/米,1111111111111,25,3,,",
+        "https://y/2,B社,,東京都港区,,店B,,r,1,b@x,食品/米,,,,,あり"]) + "\r\n", encoding="utf-8")
+    y = read_mall("Y", p, {"食品": "食品"})
+    d = build_region_genre(y, "関東", "食品")
+    assert [c for c in d.header if c in GBIZ_COLS] == ["法人番号", "従業員数", "商標件数", "処分歴"]  # 全行が空欄の「表彰」は付かない
+    i = d.header.index("法人番号")
+    assert [r[i] for r in d.rows] == ["1111111111111", ""] and d.rows[1][d.header.index("処分歴")] == "あり"
+    # 自社サイトあり(Yahoo の詳細とつないだ店舗)にも付く
+    full = tmp_path / "f.csv"
+    full.write_text("seller_id,url,rating_average,rating_count,related_site_url\nx,https://y/1,4.6,120,https://own.example\n", encoding="utf-8")
+    attach_yahoo_full(y, read_yahoo_full(full))
+    assert "法人番号" in build_ownsite(y).header
+    # 複数モール出店企業は、会社ごとの値を取得元の順で最初のものを採る
+    c = tmp_path / "c.csv"
+    c.write_text("\ufeff" + "\r\n".join([HEAD, "https://c/1,A社,,東京都,,店,,r,1,a@x,"]) + "\r\n", encoding="utf-8")
+    m = build_multimall({"Y": y, "C": read_mall("C", c)})
+    assert m.rows[0][m.header.index("法人番号")] == "1111111111111" and m.rows[0][m.header.index("従業員数")] == "25"
