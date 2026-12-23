@@ -1,0 +1,32 @@
+name: gBizINFO の集計(件数のみ・会社名は出さない)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+      # ログは public。出すのは件数の集計だけ(会社名・法人番号・住所・URL は出さない)
+      - run: |
+          aws s3 ls "s3://$S3_BUCKET/shops/gbiz/" | awk '{print $1, $2, $3, $4}' | tail -5
+          aws s3 cp "s3://$S3_BUCKET/shops/gbiz/gbiz_companies_latest.csv" "$RUNNER_TEMP/g.csv" --only-show-errors
+          files="$RUNNER_TEMP/g.csv"
+          for m in yahoo colorme aupay shopify anamall rakuten; do
+            if aws s3 cp "s3://$S3_BUCKET/shops/$m/${m}_latest.csv" "$RUNNER_TEMP/$m.csv" --only-show-errors 2>/dev/null; then
+              files="$files $RUNNER_TEMP/$m.csv"
+            fi
+          done
+          python3 scripts/gbiz_summary.py $files
