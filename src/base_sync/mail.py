@@ -209,3 +209,36 @@ def authorize_locally(client_id: str, client_secret: str, port: int = 8765) -> s
     if not r.get("refresh_token"):
         raise MailError("リフレッシュトークンが返りませんでした(Google アカウントの「サードパーティのアクセス」で過去の許可を削除して、やり直してください)")
     return r["refresh_token"]
+
+
+class FileCodeReader:
+    """認証コードをファイルで受け取る読み取り役(手元PCの `login-local --code-file` 用)。
+
+    別の手段(たとえば人や Claude が Chrome で Gmail を開いて読んだコード)をファイルに書いてもらい、
+    届いたらそれを読んで、ファイルを消す。コードはログに出さない。
+    """
+
+    def __init__(self, path: str, timeout: float = 300, interval: float = 1):
+        self.path, self.timeout, self.interval = path, timeout, interval
+
+    def clear(self) -> None:
+        """古いコードを使わないよう、開始前に消しておく。"""
+        try:
+            os.remove(self.path)
+        except FileNotFoundError:
+            pass
+
+    def wait_for_login_mail(self, since: float, timeout: float | None = None, interval: float | None = None) -> Mail:
+        deadline = time.time() + (self.timeout if timeout is None else timeout)
+        step = self.interval if interval is None else interval
+        while time.time() < deadline:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    code = f.read().strip()
+            except FileNotFoundError:
+                code = ""
+            if code:
+                os.remove(self.path)
+                return Mail(subject="認証コード(ファイル)", sender="file", text=f"認証コード {code}", received_ms=int(time.time() * 1000))
+            time.sleep(step)
+        raise MailError(f"認証コードのファイル({self.path})が時間内に届きませんでした")

@@ -4,7 +4,7 @@
   python -m base_sync run [--dry-run]       # 差し替えを実行
   python -m base_sync keepalive             # セッションを使って管理画面を開き、セッションを更新する
   python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
-  python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存(ID/パスワードはキーチェーンから自動入力)
+  python -m base_sync login-local [--upload] [--code-file F]  # 手元PCで、メール認証つきログインしてセッションを保存(ID/パスワードはキーチェーンから自動入力。F があればコードも自動入力)
   python -m base_sync keychain-set          # BASE のID/パスワードを macOS キーチェーンに登録(手元PCで1回)
   python -m base_sync login-auto            # メール認証まで自動でログインし直して、セッションを S3 に保存(Gmail API 使用)
   python -m base_sync gmail-auth            # 手元で1回だけ: Gmail の読み取りを許可して、リフレッシュトークンを表示
@@ -257,9 +257,25 @@ def cmd_login_local(args) -> int:
         email, password = env("BASE_EMAIL"), env("BASE_PASSWORD")
         if not (email and password):
             email, password = keychain.get_credentials()
+        if args.code_file:
+            from .mail import FileCodeReader
+            if not (email and password):
+                print("エラー: --code-file にはログイン情報が必要です(`keychain-set` で登録するか、BASE_EMAIL / BASE_PASSWORD を設定)")
+                return 2
+            reader = FileCodeReader(args.code_file)
+            reader.clear()
+            client.mail = reader
+            print(f"ログイン情報を自動入力し、認証コードは {args.code_file} に書かれたものを自動入力します(待機中)")
+            try:
+                client.login_with_mail(email, password)
+                client.ensure_session()
+            except LoginError as e:
+                print(f"FAIL  {e}")
+                return 1
+        else:
             if email:
                 print("キーチェーンのログイン情報を自動入力します(メール認証だけ手作業です)")
-        client.interactive_login(email, password)
+            client.interactive_login(email, password)
         data = json.dumps(page.context.storage_state())
     out.write_text(data, encoding="utf-8")
     out.chmod(0o600)
@@ -1263,6 +1279,7 @@ def main(argv: list[str] | None = None) -> int:
     l = sub.add_parser("login-local")
     l.add_argument("--out", default="storage_state.json")
     l.add_argument("--upload", action="store_true", help="S3 にもアップロードする(S3_BUCKET と AWS 認証情報が必要)")
+    l.add_argument("--code-file", default="", help="認証コードを書いたファイルを待って自動入力する(読んだら消す。Enter 待ちなし)")
     l.set_defaults(func=cmd_login_local)
     k = sub.add_parser("keychain-set", help="BASE のID/パスワードを macOS キーチェーンに登録(login-local が自動入力)")
     k.add_argument("--email", default="", help="省略時は対話で尋ねる")

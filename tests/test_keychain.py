@@ -59,3 +59,24 @@ def test_set_credentials_never_puts_password_on_command_line(monkeypatch):
     monkeypatch.setattr(keychain.subprocess, "call", lambda args: seen.setdefault("args", args) and 0)
     assert keychain.set_credentials("shop@example.com") == 0
     assert seen["args"][-1] == "-w"  # 値なし: security が端末で尋ねる
+
+
+def test_file_code_reader_reads_code_and_removes_file(tmp_path):
+    from base_sync.mail import FileCodeReader, extract_code
+
+    f = tmp_path / "code"
+    f.write_text("123456\n")
+    mail = FileCodeReader(str(f), timeout=2, interval=0.01).wait_for_login_mail(0)
+    assert extract_code(mail.text) == "123456"
+    assert not f.exists()
+
+
+def test_file_code_reader_clear_drops_stale_code_and_times_out(tmp_path):
+    from base_sync.mail import FileCodeReader, MailError
+
+    f = tmp_path / "code"
+    f.write_text("111111")
+    r = FileCodeReader(str(f), timeout=0.1, interval=0.01)
+    r.clear()
+    with pytest.raises(MailError):
+        r.wait_for_login_mail(0)

@@ -135,7 +135,9 @@ class BaseClient:
     # BASE のログインにはメール認証が必要なため、Actions 上ではパスワードログインしない。
     # 人が一度だけ手元でログイン(メール認証込み)して保存したセッションを使い回す。
     def _logged_in(self) -> bool:
-        return "/users/login" not in self.page.url and self.page.url.startswith(ADMIN_ORIGIN)
+        url = self.page.url
+        # 認証番号の入力画面(/users/verify_two_factor_auth_via_mail)は、管理画面と同じオリジンだがログイン前
+        return "/users/login" not in url and "/users/verify" not in url and url.startswith(ADMIN_ORIGIN)
 
     def _idle(self, timeout: int = 30_000) -> None:
         """ページの通信が落ち着くのを待つ。広告・計測の通信が続いて落ち着かないことがあるので、タイムアウトしても止めず先へ進む
@@ -221,14 +223,15 @@ class BaseClient:
             return True
         return False
 
-    def login_with_mail(self) -> None:
+    def login_with_mail(self, email: str = "", password: str = "") -> None:
         """メールアドレス・パスワードでログインし、届いた認証メール(コード/リンク)を Gmail API で読んで認証まで自動で行う。
 
         環境変数: BASE_EMAIL / BASE_PASSWORD / GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN。
         既存の Cookie は消して、まっさらな状態から入り直す(書き込み権限が切れたセッションを引きずらないため)。
         """
         from .mail import GmailReader, MailError
-        email, password = os.environ.get("BASE_EMAIL", ""), os.environ.get("BASE_PASSWORD", "")
+        email = email or os.environ.get("BASE_EMAIL", "")
+        password = password or os.environ.get("BASE_PASSWORD", "")
         reader = self.mail or GmailReader.from_env()
         if not (email and password and reader):
             raise LoginError("自動ログインの設定が足りません(BASE_EMAIL / BASE_PASSWORD / GMAIL_* のシークレットが必要です)")
