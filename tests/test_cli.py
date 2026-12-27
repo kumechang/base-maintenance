@@ -681,3 +681,12 @@ def test_segment_refresh_check_is_pending_until_every_single_product_is_register
     out = tmp_path / "gh_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     assert cli.main(argv + ["--check"]) == 0 and "pending=1" in out.read_text() and calls == [] and published == []
+
+
+def test_register_only_limits_to_one_slug(monkeypatch, tmp_path, capsys):
+    s3, spec = _products_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "browser_session", lambda **k: (_ for _ in ()).throw(AssertionError("ブラウザを起動してはいけない")))
+    assert cli.main(["register", "--dry-run", "--only", "nope", "--spec", str(spec), "--out", str(tmp_path / "out")]) == 2
+    assert "nope" in capsys.readouterr().out
+    assert cli.main(["register", "--dry-run", "--only", "au", "--spec", str(spec), "--out", str(tmp_path / "out")]) == 0
+    assert "登録予定" in capsys.readouterr().out

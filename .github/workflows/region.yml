@@ -4,9 +4,8 @@ name: 地方別の商品(Yahoo・カラーミー・au PAY をまとめて差し�
 # 更新がなければ数十秒で終わる。S3 のファイルが作り直されただけで、地方ごとのデータの中身が前回と同じなら、BASE は触らない。
 # 更新に失敗すると、この実行が失敗(赤)になり、GitHub から通知が来る。
 on:
-  # 自動実行(毎時57分 UTC。S3→BASE の差し替え(17分)・Yahoo の自動差し替え(47分)とずらす)は、本番の差し替えが成功するのを確認してから有効にする
-  # schedule:
-  #   - cron: "57 * * * *"
+  schedule:
+    - cron: "57 * * * *" # 毎時57分(UTC)。S3→BASE の差し替え(17分)・Yahoo(47分)・地方別(57分)・新しい括り(27分)で時間をずらしている
   workflow_dispatch:
     inputs:
       dry_run:
@@ -38,6 +37,12 @@ jobs:
       S3_BUCKET: ${{ vars.S3_BUCKET }}
       STATE_KEY: ${{ vars.STATE_KEY }}
       SESSION_KEY: ${{ vars.SESSION_KEY }}
+      # 自動ログイン用(未設定なら、これまでどおり手元で login-local が必要)。README「自動ログイン」参照
+      BASE_EMAIL: ${{ secrets.BASE_EMAIL }}
+      BASE_PASSWORD: ${{ secrets.BASE_PASSWORD }}
+      GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+      GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+      GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
       SAMPLE_BUCKET: ${{ vars.SAMPLE_BUCKET }}
       SAMPLE_REGION: ${{ vars.SAMPLE_REGION }}
       MAPPING_SOURCE: ${{ vars.MAPPING_SOURCE || 'config/mapping.csv' }}

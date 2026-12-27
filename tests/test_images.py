@@ -104,3 +104,11 @@ def test_three_or_more_area_lines_are_shrunk_so_they_do_not_overlap_the_kind_hea
     nine = render_html(ImageSpec("b.png", "地域別", "中部地方", "新潟県、富山県、石川県、福井県、山梨県、長野県、岐阜県、静岡県、愛知県", "約10,000件", 7000))
     assert ".areas{left:328px;top:338px;font-size:49px;font-weight:300;line-height:88px}" in two  # 2行までは従来どおり
     assert ".areas{left:328px;top:292px;font-size:44px;font-weight:300;line-height:76px}" in nine  # 3行: 292 + 76×3 = 520 < 見出しの 538
+
+
+def test_modern_chips_header_is_configurable():
+    s = ImageSpec("x.png", "", "地域別 法人名簿データ", "", "約4,100件", 2800, "CSV", "modern", "中部地方", "2026.12.07", "ana",
+                  ("新潟県", "富山県"), "対象エリア", "都道府県")
+    html = render_html(s)
+    assert "対象エリア" in html and "2都道府県" in html and "新潟県" in html
+    assert "対象カテゴリー<b>" not in html

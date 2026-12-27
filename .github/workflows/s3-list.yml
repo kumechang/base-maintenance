@@ -1,0 +1,38 @@
+name: S3 の一覧(キー・サイズ・行数のみ)
+
+on:
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: "調べるプレフィックス(スペース区切り)"
+        default: "shops/caa/ shops/gov/ shops/mlit/"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+      # ログは public で誰でも読める。出すのはキー・更新日時・サイズ・行数だけで、CSV の中身は出さない
+      - name: 一覧と行数
+        env:
+          PREFIXES: ${{ inputs.prefix }}
+        run: |
+          set -u
+          for p in $PREFIXES; do
+            echo "== $p"
+            aws s3 ls "s3://$S3_BUCKET/$p" --recursive | head -100
+            for key in $(aws s3 ls "s3://$S3_BUCKET/$p" --recursive | awk '{print $4}' | grep -E '\.csv$' | head -20); do
+              n=$(aws s3 cp "s3://$S3_BUCKET/$key" - | wc -l)
+              echo "lines $n  $key"
+            done
+          done

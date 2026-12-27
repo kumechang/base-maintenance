@@ -1,0 +1,28 @@
+name: 処分歴の集計(件数のみ・店名は出さない)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-northeast-1' }}
+      # ログは public。出すのは件数の集計だけ(店名・住所・URL は出さない)
+      - run: |
+          aws s3 cp "s3://$S3_BUCKET/shops/caa/caa_matches_latest.csv" "$RUNNER_TEMP/m.csv" --only-show-errors
+          aws s3 cp "s3://$S3_BUCKET/shops/caa/caa_actions_latest.csv" "$RUNNER_TEMP/a.csv" --only-show-errors
+          python3 scripts/caa_summary.py "$RUNNER_TEMP/m.csv" "$RUNNER_TEMP/a.csv"
+      - name: 比較用に S3 の店舗一覧のプレフィックスだけ表示
+        run: aws s3 ls "s3://$S3_BUCKET/shops/" | awk '{print $NF}'

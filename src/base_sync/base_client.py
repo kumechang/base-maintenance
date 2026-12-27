@@ -8,6 +8,7 @@ BASE の公式 API にはデジタルコンテンツのファイルを差し替�
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import time
@@ -66,6 +67,42 @@ class SessionExpired(LoginError):
     pass
 
 
+class WriteForbidden(LoginError):
+    """画面の読み取りはできるが、保存の通信だけが 401/403 で拒否された(ログインセッションの書き込み権限が切れている)。"""
+
+
+def _is_forbidden_write(posts: list[str], methods: tuple = ("PUT ", "POST ")) -> bool:
+    """保存のときの通信(「メソッド パス 結果コード」)に、商品の更新を拒否されたものがあるか。"""
+    return any(x.startswith(methods) and "/items/" in x and x.rsplit(" ", 1)[-1] in ("401", "403") for x in posts)
+
+
+def retry_after_reauth(fn):
+    """書き込みを 401/403 で拒否されたら、自動ログイン(メール認証つき)でログインし直して、1回だけやり直す。"""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        try:
+            return fn(self, *a, **k)
+        except WriteForbidden:
+            if not self.can_auto_login():
+                raise
+            print("  保存が拒否されたため、自動でログインし直して、もう一度試します")
+            self.login_with_mail()
+            return fn(self, *a, **k)
+    return wrapper
+
+
+def auto_login_configured(mail=None) -> bool:
+    """自動ログインに必要な設定(BASE_EMAIL / BASE_PASSWORD と、Gmail の読み取り設定)がそろっているか。ブラウザは使わない。"""
+    from .mail import GmailReader
+    if not (os.environ.get("BASE_EMAIL") and os.environ.get("BASE_PASSWORD")):
+        return False
+    return mail is not None or GmailReader.from_env() is not None
+
+
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+")
+_LONG_NUM_RE = re.compile(r"\d{4,}")
+
+
 class ExistingItemError(BaseError):
     """同名の商品が既に BASE にある(二重登録を避けるため、新規登録しない)。"""
 
@@ -82,6 +119,7 @@ class BaseClient:
         self.file_input_selector = os.environ.get("BASE_FILE_INPUT_SELECTOR", "").strip()
         self.delete_selector = os.environ.get("BASE_DELETE_FILE_SELECTOR", "").strip()
         self.save_selector = os.environ.get("BASE_SAVE_SELECTOR", "").strip()
+        self.mail = None  # 認証メールの読み取り役(テストで差し替える)。未指定なら環境変数の Gmail 設定から作る
 
     # ---- デバッグ ----
     def dump(self, tag: str) -> None:
@@ -131,6 +169,97 @@ class BaseClient:
         input("ここで Enter を押してください > ")
         self.ensure_session()
 
+    # ---- 自動ログイン(パスワード + 認証メールを Gmail API で読み取る) ----
+    def can_auto_login(self) -> bool:
+        return auto_login_configured(self.mail)
+
+    def _diag(self, tag: str) -> None:
+        """今の画面の様子(ページのパス・見出し・ボタン・入力欄の種類)を文字で出す。メールアドレスと長い数字は伏せる。"""
+        p = self.page
+        try:
+            info = p.evaluate("""() => {
+              const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const txt = e => (e.innerText || e.value || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
+              return {
+                title: document.title,
+                heads: [...document.querySelectorAll('h1,h2,h3,legend,label')].filter(vis).map(txt).filter(Boolean).slice(0, 10),
+                buttons: [...document.querySelectorAll('button,input[type=submit],a[role=button]')].filter(vis).map(txt).filter(Boolean).slice(0, 10),
+                inputs: [...document.querySelectorAll('input:not([type=hidden])')].filter(vis).map(e =>
+                  [e.type, e.name, e.id, e.getAttribute('autocomplete'), e.getAttribute('inputmode'), e.maxLength > 0 ? e.maxLength : ''].join('/')).slice(0, 10),
+                body: (document.body.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 160),
+              };
+            }""")
+        except Exception as e:
+            print(f"  (画面の確認に失敗: {e})")
+            return
+        path = p.url.split("?")[0].split("#")[0].replace(ADMIN_ORIGIN, "")
+        text = _LONG_NUM_RE.sub("#", _EMAIL_RE.sub("***", f"{info}"))
+        print(f"  [login:{tag}] path={path} {text}")
+
+    def _fill_verification(self, mail) -> bool:
+        """認証メールの内容を画面に反映する。コード入力欄があればコードを入れて送信、無ければリンクを開く。反映できたら True。"""
+        from .mail import extract_code
+        p = self.page
+        code = extract_code(mail.text)
+        fields = p.locator(
+            "input:visible:not([type=hidden]):not([type=password]):not([type=checkbox]):not([type=radio]):not([type=email]):not(#mail)"
+        )
+        if code and fields.count():
+            fields.first.fill(code)
+            btn = p.locator("button:visible, input[type=submit]:visible").filter(has_text=re.compile("認証|送信|確認|ログイン|次へ|OK"))
+            if btn.count():
+                btn.first.click()
+            else:
+                fields.first.press("Enter")
+            return True
+        if mail.links:
+            for link in mail.links:  # 認証/ログインらしいリンクを優先
+                if re.search(r"verif|auth|confirm|login|token|code", link, re.I):
+                    p.goto(link, wait_until="domcontentloaded")
+                    return True
+            p.goto(mail.links[0], wait_until="domcontentloaded")
+            return True
+        return False
+
+    def login_with_mail(self) -> None:
+        """メールアドレス・パスワードでログインし、届いた認証メール(コード/リンク)を Gmail API で読んで認証まで自動で行う。
+
+        環境変数: BASE_EMAIL / BASE_PASSWORD / GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN。
+        既存の Cookie は消して、まっさらな状態から入り直す(書き込み権限が切れたセッションを引きずらないため)。
+        """
+        from .mail import GmailReader, MailError
+        email, password = os.environ.get("BASE_EMAIL", ""), os.environ.get("BASE_PASSWORD", "")
+        reader = self.mail or GmailReader.from_env()
+        if not (email and password and reader):
+            raise LoginError("自動ログインの設定が足りません(BASE_EMAIL / BASE_PASSWORD / GMAIL_* のシークレットが必要です)")
+        p = self.page
+        p.context.clear_cookies()
+        started = time.time()
+        p.goto(LOGIN_URL, wait_until="domcontentloaded")
+        p.fill("#mail", email)
+        p.fill("#pass", password)
+        p.get_by_role("button", name="ログイン", exact=True).click()
+        self._idle()
+        for step in range(1, 4):
+            if self._logged_in():
+                break
+            self._diag(f"step{step}")
+            try:
+                mail = reader.wait_for_login_mail(started)
+            except MailError as e:
+                self.dump("auto-login-no-mail")
+                raise LoginError(f"自動ログインに失敗しました: {e}") from None
+            if not self._fill_verification(mail):
+                self.dump("auto-login-unknown")
+                raise LoginError("自動ログインに失敗しました: 認証メールは届きましたが、画面に入れるコード欄/リンクが見つかりませんでした")
+            self._idle()
+            started = time.time()  # 次の確認が必要になったら、これ以降のメールを待つ
+        if not self._logged_in():
+            self._diag("failed")
+            self.dump("auto-login-failed")
+            raise LoginError("自動ログインに失敗しました(認証後も管理画面に入れませんでした)。画面の状態は上の [login:...] の行を確認してください")
+        print("自動ログイン: OK")
+
     # ---- 商品のデジタルコンテンツ差し替え ----
     def _locate_file_input(self):
         p = self.page
@@ -159,6 +288,7 @@ class BaseClient:
             raise BaseError("保存ボタンが見つかりません。BASE_SAVE_SELECTOR を設定してください")
         buttons[-1].click()
 
+    @retry_after_reauth
     def replace_file(self, item_id: str, file_path: Path, upload_name: str) -> None:
         p = self.page
         url = self.edit_url.format(item_id=item_id)
@@ -212,9 +342,9 @@ class BaseClient:
         self._idle()
         if p.get_by_text(upload_name, exact=False).count() == 0:
             self.dump(f"item-{item_id}-verify-failed")
-            if any(x.startswith(("PUT ", "POST ")) and "/items/" in x and x.rsplit(" ", 1)[-1] in ("401", "403") for x in posts):
+            if _is_forbidden_write(posts):
                 # 画面の読み取りはできても、保存の通信だけが拒否されている = ログインセッションの書き込み権限が切れている
-                raise LoginError(f"商品 {item_id}: BASE が保存を拒否しました(HTTP 403)。ログインセッションの書き込み権限が切れています。"
+                raise WriteForbidden(f"商品 {item_id}: BASE が保存を拒否しました(HTTP 403)。ログインセッションの書き込み権限が切れています。"
                                  f"手元で `python -m base_sync login-local --upload` をやり直してください(保存時の通信: {posts[:4]})")
             raise BaseError(f"商品 {item_id}: 保存後の再読み込みでファイル名 {upload_name} を確認できませんでした"
                             f"(保存時の通信: {posts[:8]} / 入力エラーの欄: {invalid} / 保存直後の画面: {url_after_save} {after_save} / 再読み込み後: {self._upload_diagnostics()})")
@@ -444,6 +574,7 @@ class BaseClient:
             raise BaseError("古い商品画像の削除が画面に反映されませんでした") from None
         return before[0]
 
+    @retry_after_reauth
     def update_item(self, item_id: str, *, description: str, category: str = "", title: str | None = None,
                     price: int | None = None, publish: bool | None = None, image_path: Path | None = None) -> None:
         """登録済みの商品の説明文・カテゴリを更新する。title / price / publish / image_path は指定したときだけ変更する
@@ -465,9 +596,25 @@ class BaseClient:
             if category:
                 self._check_category(category)
             old_main = self._replace_main_image(image_path) if image_path else None
-            p.get_by_role("button", name="変更を保存", exact=True).click()
-            self._idle()
-            p.wait_for_timeout(2000)
+            posts: list[str] = []  # 保存のときの通信(拒否されたかどうかの判定用)
+
+            def _on_response(resp):
+                try:
+                    if resp.request.method != "GET":
+                        posts.append(f"{resp.request.method} {resp.url.split('?')[0].split('thebase.com')[-1]} {resp.status}")
+                except Exception:
+                    pass
+
+            p.on("response", _on_response)
+            try:
+                p.get_by_role("button", name="変更を保存", exact=True).click()
+                self._idle()
+                p.wait_for_timeout(2000)
+            finally:
+                p.remove_listener("response", _on_response)
+            if _is_forbidden_write(posts, ("PUT ",)):  # 実際の保存(PUT)だけを見る
+                raise WriteForbidden(f"商品 {item_id}: BASE が保存を拒否しました(HTTP 403)。ログインセッションの書き込み権限が切れています"
+                                     f"(保存時の通信: {posts[:4]})")
             if image_path:
                 # 開き直して、メイン画像が入れ替わっていること(古い画像のままではないこと)を確かめる
                 p.goto(self.edit_url.format(item_id=item_id), wait_until="domcontentloaded")
