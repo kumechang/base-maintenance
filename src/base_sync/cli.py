@@ -4,7 +4,8 @@
   python -m base_sync run [--dry-run]       # 差し替えを実行
   python -m base_sync keepalive             # セッションを使って管理画面を開き、セッションを更新する
   python -m base_sync inspect --item ID     # 商品編集画面の構造を調べる(初回の調整用)
-  python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存
+  python -m base_sync login-local [--upload]  # 手元PCで、メール認証つきログインしてセッションを保存(ID/パスワードはキーチェーンから自動入力)
+  python -m base_sync keychain-set          # BASE のID/パスワードを macOS キーチェーンに登録(手元PCで1回)
   python -m base_sync prepare [--spec config/products.csv] [--out products]  # S3のCSVから件数・金額・商品画像を作る
   python -m base_sync register [--dry-run] [--publish]  # 商品を BASE に新規登録(既定は非公開)
   python -m base_sync sample [--rows 5]     # CSV の個人情報を伏せた見本を表示(元の値は出力しない)
@@ -23,6 +24,7 @@ from pathlib import Path, PurePosixPath
 
 import boto3
 
+from . import keychain
 from .base_client import BaseClient, ExistingItemError, LoginError, browser_session, pause
 from .mapping import MappingError, MappingRow, load_mapping
 from .s3 import SessionStore, StateStore, download, find_latest, parse_s3_uri
@@ -237,7 +239,12 @@ def cmd_login_local(args) -> int:
     out = Path(args.out)
     with browser_session(headless=False) as page:
         client = BaseClient(page, Path(env("DEBUG_DIR", "debug")))
-        client.interactive_login(env("BASE_EMAIL"), env("BASE_PASSWORD"))
+        email, password = env("BASE_EMAIL"), env("BASE_PASSWORD")
+        if not (email and password):
+            email, password = keychain.get_credentials()
+            if email:
+                print("キーチェーンのログイン情報を自動入力します(メール認証だけ手作業です)")
+        client.interactive_login(email, password)
         data = json.dumps(page.context.storage_state())
     out.write_text(data, encoding="utf-8")
     out.chmod(0o600)
@@ -249,6 +256,18 @@ def cmd_login_local(args) -> int:
     else:
         print("S3 の .base-sync/session.json に置いてください(--upload を付けると自動で行います)")
     return 0
+
+
+def cmd_keychain_set(args) -> int:
+    """BASE のメールアドレスとパスワードを macOS キーチェーンに登録する(パスワードは端末で直接入力)。"""
+    email = (args.email or input("BASE のメールアドレス > ")).strip()
+    if not email:
+        print("メールアドレスが空です")
+        return 2
+    rc = keychain.set_credentials(email)
+    if rc == 0:
+        print("キーチェーンに登録しました。以後 `login-local` が自動入力します")
+    return rc
 
 
 def sample_config() -> tuple[str, str]:
@@ -1182,6 +1201,9 @@ def main(argv: list[str] | None = None) -> int:
     l.add_argument("--out", default="storage_state.json")
     l.add_argument("--upload", action="store_true", help="S3 にもアップロードする(S3_BUCKET と AWS 認証情報が必要)")
     l.set_defaults(func=cmd_login_local)
+    k = sub.add_parser("keychain-set", help="BASE のID/パスワードを macOS キーチェーンに登録(login-local が自動入力)")
+    k.add_argument("--email", default="", help="省略時は対話で尋ねる")
+    k.set_defaults(func=cmd_keychain_set)
     pr = sub.add_parser("prepare", help="S3 の CSV から件数・金額・商品画像・商品情報を作る")
     pr.add_argument("--spec", default="config/products.csv")
     pr.add_argument("--out", default="products")
