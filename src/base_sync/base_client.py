@@ -147,6 +147,14 @@ class BaseClient:
             )
             for t in dict.fromkeys(texts):
                 print(f"  (画面のエラー表示: {t})")
+            # 入力エラーの目印が拾えないときの手がかり: 画面の文言のうち、エラーや注意を思わせる行(編集中の商品の説明文は除く)
+            body = self.page.evaluate("() => document.body.innerText || ''")
+            hints = [ln.strip() for ln in body.splitlines()
+                     if ln.strip() and len(ln.strip()) < 150 and re.search(r"エラー|必須|入力|できません|超え|大き|サイズ|容量|アップロード|失敗|無効|不正|ください", ln)]
+            for t in list(dict.fromkeys(hints))[:40]:
+                print(f"  (画面の文言: {t})")
+            btn = self.page.get_by_role("button", name="商品を登録", exact=True)
+            print(f"  (「商品を登録」ボタン: 表示={btn.count()} 押せる={btn.first.is_enabled() if btn.count() else None})")
         except Exception as e:  # 診断の失敗で本処理を隠さない
             print(f"  (エラー表示の取得に失敗: {e})")
 
