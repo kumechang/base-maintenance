@@ -1,0 +1,18 @@
+﻿# 楽天市場のカテゴリー別の商品(BASE)。`python -m base_sync yahoo-refresh --mall rakuten` が、最新の楽天のCSV(shops/rakuten/rakuten_latest.csv)から
+# グループごとのファイルを作って、これらの商品のデータ・商品画像・件数・価格・説明文を差し替えます(列の意味は config/yahoo_products.csv と同じ)。
+# 全件データの商品は config/products.csv(slug rakuten)側で管理しているので、ここには書きません。
+# 店舗にまだジャンルが付いていないものは、どのカテゴリー別商品にも入りません(付け直しが進むと自動で増えます)。
+group,base_item_id,file_stem,theme,price,slug,mode,count
+食品・飲料・お酒,,楽天_食品・飲料・お酒,crimson,auto,rakuten_food,,
+スイーツ・お菓子,,楽天_スイーツ・お菓子,crimson,auto,rakuten_sweets,,
+美容・健康・医薬品,,楽天_美容・健康・医薬品,crimson,auto,rakuten_beauty,,
+ファッション・靴,,楽天_ファッション・靴,crimson,auto,rakuten_fashion,,
+バッグ・ジュエリー・腕時計,,楽天_バッグ・ジュエリー・腕時計,crimson,auto,rakuten_bag,,
+ベビー・キッズ・マタニティ,,楽天_ベビー・キッズ・マタニティ,crimson,auto,rakuten_baby,,
+おもちゃ・ホビー・ゲーム・楽器,,楽天_おもちゃ・ホビー・ゲーム・楽器,crimson,auto,rakuten_hobby,,
+キッチン・日用品・文具,,楽天_キッチン・日用品・文具,crimson,auto,rakuten_kitchen,,
+インテリア・ガーデン・DIY・リフォーム,,楽天_インテリア・ガーデン・DIY・リフォーム,crimson,auto,rakuten_home,,
+スポーツ・アウトドア・ゴルフ,,楽天_スポーツ・アウトドア・ゴルフ,crimson,auto,rakuten_sports,,
+ペット用品,,楽天_ペット用品,crimson,auto,rakuten_pet,,
+家電・パソコン・スマホ・カメラ,,楽天_家電・パソコン・スマホ・カメラ,crimson,auto,rakuten_appliance,,
+車・バイク,,楽天_車・バイク,crimson,auto,rakuten_car,,
