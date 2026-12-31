@@ -18,4 +18,4 @@ s3_key,source,name,format,slug,upload_name,stock,category,theme,price,unit_price
 shops/aupay/aupay_latest.csv,au PAY マーケット,法人名簿全件データ,CSV,au,,,au PAY マーケット,orange,
 shops/colorme/colorme_latest.csv,カラーミーショップ,法人名簿全件データ,CSV,colorme,colorme.csv,,カラーミーショップ,green,11000
 shops/shopify/shopify_latest.csv,Shopify,法人名簿全件データ,CSV,shopify,shopify.csv,,,lime,,0.45,"Shopify で運営されているストアは、会社名・住所などの情報を公開していないストアも多く、他のモールのリストに比べて情報の網羅性が低くなっています。そのため、他のリストより抑えた単価(1件あたり0.45円)で販売しています。"
-shops/rakuten/rakuten_latest.csv,楽天市場,法人名簿全件データ,CSV,rakuten,rakuten.csv,,,crimson,,,"楽天市場の店舗ページ(会社概要)から集めたリストで、楽天市場の全店舗を網羅したものではありません。メールアドレスを取得できているのは約2割の店舗です。残りの約8割の店舗は、メールアドレスを公開しておらず、お問い合わせフォームのURLだけを取得できています(お問い合わせフォームURLは、ほぼすべての店舗に入っています)。"
+shops/rakuten/rakuten_latest.csv,楽天市場,法人名簿全件データ,CSV,rakuten,rakuten.csv,,,crimson,13000,,"楽天市場の店舗ページ(会社概要)から集めたリストで、楽天市場の全店舗を網羅したものではありません。メールアドレスを取得できているのは約2割の店舗です。残りの約8割の店舗は、メールアドレスを公開しておらず、お問い合わせフォームのURLだけを取得できています(お問い合わせフォームURLは、ほぼすべての店舗に入っています)。"
