@@ -166,3 +166,13 @@ def test_joined_categories_one_row_per_store_like_rakuten(tmp_path):
     res = split_groups(f, groups, tmp_path / "out", skip_unlabeled=True)
     assert res["食品"]["stores"] == 2 and res["ファッション"]["stores"] == 1 and res["本"]["stores"] == 1
     assert res["食品"]["subcategories"] == ["食品"]
+
+
+def test_repo_rakuten_groups_and_products_match():
+    from base_sync.yahoo import load_yahoo_products
+
+    groups = load_groups("config/rakuten_groups.csv")
+    products = load_yahoo_products("config/rakuten_products.csv")
+    assert len(groups) == 38 and len(products) == 13
+    assert set(groups.values()) == {p.group for p in products}
+    assert all(not p.base_item_id and p.slug.startswith("rakuten_") for p in products)
