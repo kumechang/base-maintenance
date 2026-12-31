@@ -101,7 +101,7 @@ def test_real_config_files_are_valid_and_cover_all_regions():
     root = Path(__file__).resolve().parent.parent / "config"
     products = load_region_products(str(root / "regions.csv"))
     assert {p.region for p in products} == set(REGIONS) and all(p.price == "rate:0.7/100" for p in products)
-    assert [s.label for s in load_sources(str(root / "region_sources.csv"))] == ["Yahoo!ショッピング", "カラーミーショップ", "au PAY マーケット"]
+    assert [s.label for s in load_sources(str(root / "region_sources.csv"))] == ["Yahoo!ショッピング", "カラーミーショップ", "au PAY マーケット", "楽天市場"]
 
 
 def test_build_description_has_counts_dates_malls_prefectures_and_link():

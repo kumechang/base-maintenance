@@ -6,3 +6,4 @@ label,s3_key
 Yahoo!ショッピング,shops/yahoo/yahoo_latest.csv
 カラーミーショップ,shops/colorme/colorme_latest.csv
 au PAY マーケット,shops/aupay/aupay_latest.csv
+楽天市場,shops/rakuten/rakuten_latest.csv
