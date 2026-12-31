@@ -228,7 +228,7 @@ def jp_date(d) -> str:
     return f"{d.year}年{d.month}月{d.day}日"
 
 
-COVERAGE_COLUMNS = ("会社名（商号）", "住所", "お問い合わせ電話番号", "お問い合わせメールアドレス")  # 入力率を載せる主な項目
+COVERAGE_COLUMNS = ("会社名（商号）", "住所", "お問い合わせ電話番号", "お問い合わせメールアドレス", "お問い合わせフォームURL")  # 入力率を載せる主な項目
 
 
 def coverage_text(rows: int, rates: dict[str, int]) -> str:
