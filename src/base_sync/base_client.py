@@ -137,6 +137,19 @@ class BaseClient:
     def _logged_in(self) -> bool:
         return "/users/login" not in self.page.url and self.page.url.startswith(ADMIN_ORIGIN)
 
+    def _print_form_errors(self) -> None:
+        """登録・保存が進まないとき、画面に出ている入力エラーの文言(店舗の情報を含まない固定の文言)を、URL とともにログに出す。"""
+        try:
+            print(f"  (現在のURL: {self.page.url})")
+            texts = self.page.evaluate(
+                """() => [...document.querySelectorAll('[role=alert], [class*="error" i], [class*="Error"], [class*="invalid" i]')]
+                      .map(e => (e.innerText || '').trim()).filter(t => t && t.length < 200)"""
+            )
+            for t in dict.fromkeys(texts):
+                print(f"  (画面のエラー表示: {t})")
+        except Exception as e:  # 診断の失敗で本処理を隠さない
+            print(f"  (エラー表示の取得に失敗: {e})")
+
     def _idle(self, timeout: int = 30_000) -> None:
         """ページの通信が落ち着くのを待つ。広告・計測の通信が続いて落ち着かないことがあるので、タイムアウトしても止めず先へ進む
         (画面の要素は、このあと各処理が個別に待つ)。"""
@@ -510,9 +523,10 @@ class BaseClient:
 
             p.get_by_role("button", name="商品を登録", exact=True).click()
             # 登録後は商品一覧(/shop_admin/items/)へ移動するのが実画面の動作。編集ページへ移動する場合にも対応する
-            p.wait_for_url(re.compile(r"/shop_admin/items/(edit/\d+|\?|$)"), timeout=90_000)
+            p.wait_for_url(re.compile(r"/shop_admin/items/(edit/\d+|\?|$)"), timeout=300_000)  # 大きなファイル(数十MB)は保存に時間がかかる
         except (PWTimeout, BaseError):
             self.dump("create-item-failed")
+            self._print_form_errors()
             raise
         m = re.search(r"/items/edit/(\d+)", p.url)
         if m:
