@@ -149,3 +149,20 @@ def test_refresh_columns_updates_column_list_and_gbiz_rates():
     assert refresh_columns("項目なし", cols, 1000, rates) == "項目なし"
     # gBizINFO の列がなければ段落は付かない
     assert gbiz_block(1000, {"URL": 1000}) == ""
+
+
+def test_joined_categories_one_row_per_store_like_rakuten(tmp_path):
+    """楽天は1店舗1行で、カテゴリーが「 | 」でつながっている。店舗は、出ているグループそれぞれに入る。"""
+    from base_sync.yahoo import split_groups
+
+    g = tmp_path / "g.csv"
+    g.write_text("name,group\n食品,食品\nファッション,ファッション\n本,本\n", encoding="utf-8-sig")
+    groups = load_groups(str(g))
+    f = tmp_path / "r.csv"
+    f.write_bytes("﻿URL,会社名（商号）,カテゴリー\r\nhttps://a,A,食品/米 | ファッション/靴\r\nhttps://b,B,食品/麺\r\nhttps://c,C,\r\nhttps://d,D,本/漫画\r\n".encode("utf-8"))
+    st = group_stats(f, groups)
+    assert st["stores"]["食品"] == 2 and st["stores"]["ファッション"] == 1
+    assert st["unmapped"] == {"(カテゴリーなし)": 1} and st["total"] == 4
+    res = split_groups(f, groups, tmp_path / "out", skip_unlabeled=True)
+    assert res["食品"]["stores"] == 2 and res["ファッション"]["stores"] == 1 and res["本"]["stores"] == 1
+    assert res["食品"]["subcategories"] == ["食品"]

@@ -30,6 +30,14 @@ def load_groups(path: str) -> dict[str, str]:
     return out
 
 
+SUBCATEGORY_SEP = " | "  # 1店舗が複数の第1階層に出ているときの区切り(カテゴリー名自体に「、」が含まれるため「、」は使わない)
+
+
+def split_categories(cell: str) -> list[str]:
+    """「カテゴリー」列の値を、カテゴリーごとに分ける(楽天のように、1店舗1行で複数のカテゴリーを ` | ` でつないだ形にも対応。Yahoo の元データは1行1カテゴリー)。"""
+    return [c.strip() for c in cell.split(SUBCATEGORY_SEP) if c.strip()]
+
+
 def first_level(category: str) -> str:
     return category.split("/", 1)[0].strip()
 
@@ -66,13 +74,14 @@ def detail_stats(path: Path, names: list[str]) -> dict[str, dict[str, list]]:
         for row in reader:
             if len(row) <= max(ci, ui):
                 continue
-            parts = [p.strip() for p in row[ci].split("/")]
-            if parts[0] not in out:
-                continue
-            second = parts[1] if len(parts) > 1 else "(なし)"
-            ent = out[parts[0]].setdefault(second, [0, set()])
-            ent[0] += 1
-            ent[1].add(row[ui].strip())
+            for cat in split_categories(row[ci]):
+                parts = [p.strip() for p in cat.split("/")]
+                if parts[0] not in out:
+                    continue
+                second = parts[1] if len(parts) > 1 else "(なし)"
+                ent = out[parts[0]].setdefault(second, [0, set()])
+                ent[0] += 1
+                ent[1].add(row[ui].strip())
     return out
 
 
@@ -94,13 +103,18 @@ def group_stats(path: Path, groups: dict[str, str]) -> dict:
             if len(row) <= max(ci, ui) or not any(c.strip() for c in row):
                 continue
             total += 1
-            name = first_level(row[ci])
-            g = group_of(row[ci], groups)
-            if g is None:
-                unmapped[name] = unmapped.get(name, 0) + 1
+            cats = split_categories(row[ci])
+            if not cats:  # カテゴリーが付いていない店舗(楽天のジャンル付け直しの途中など)
+                unmapped["(カテゴリーなし)"] = unmapped.get("(カテゴリーなし)", 0) + 1
                 continue
-            rows_by[g] = rows_by.get(g, 0) + 1
-            stores_by.setdefault(g, set()).add(row[ui].strip())
+            for cat in cats:
+                name = first_level(cat)
+                g = group_of(cat, groups)
+                if g is None:
+                    unmapped[name] = unmapped.get(name, 0) + 1
+                    continue
+                rows_by[g] = rows_by.get(g, 0) + 1
+                stores_by.setdefault(g, set()).add(row[ui].strip())
     return {"total": total, "rows": rows_by, "stores": {g: len(s) for g, s in stores_by.items()}, "unmapped": unmapped}
 
 
@@ -109,14 +123,12 @@ import io  # noqa: E402
 import re  # noqa: E402
 import zipfile  # noqa: E402
 
-SUBCATEGORY_SEP = " | "  # 1店舗が複数の第1階層に出ているときの区切り(カテゴリー名自体に「、」が含まれるため「、」は使わない)
-
-
-def split_groups(src: Path, groups: dict[str, str], out_dir: Path) -> dict[str, dict]:
+def split_groups(src: Path, groups: dict[str, str], out_dir: Path, skip_unlabeled: bool = False) -> dict[str, dict]:
     """大きな CSV を、グループごとの CSV に切り分ける。
 
     1店舗 = 1行(URL で重複を除く)。「カテゴリー」列は、その店舗がそのグループの中で属する第1階層の名前を ` | ` でつないだもの。
     元の文字コード・BOM・改行をそのまま使う。返り値: グループ名 → {path, stores, subcategories(店舗数の多い順)}。
+    skip_unlabeled=True なら、カテゴリーが空の行は飛ばす(楽天。ジャンルがまだ付いていない店舗)。
     """
     enc = _detect_encoding(src)
     head = src.open("rb").read(65536)
@@ -134,16 +146,20 @@ def split_groups(src: Path, groups: dict[str, str], out_dir: Path) -> dict[str, 
         for row in reader:
             if len(row) <= max(ci, ui) or not any(c.strip() for c in row):
                 continue
-            name = sub_name(row[ci], groups)
-            g = group_of(row[ci], groups)
-            if g is None:
-                raise ProductError(f"対応表にないカテゴリーがあります: {name!r}(config/yahoo_groups.csv に追加してください)")
+            cats = split_categories(row[ci])
+            if not cats and skip_unlabeled:
+                continue
             url = row[ui].strip()
-            ent = stores.setdefault(g, {}).get(url)
-            if ent is None:
-                stores[g][url] = [row, {name: None}]
-            else:
-                ent[1][name] = None
+            for cat in cats or [row[ci]]:
+                name = sub_name(cat, groups)
+                g = group_of(cat, groups)
+                if g is None:
+                    raise ProductError(f"対応表にないカテゴリーがあります: {name!r}(config/*_groups.csv に追加してください)")
+                ent = stores.setdefault(g, {}).get(url)
+                if ent is None:
+                    stores[g][url] = [row, {name: None}]
+                else:
+                    ent[1][name] = None
     result: dict[str, dict] = {}
     for g, by_url in stores.items():
         counts: dict[str, int] = {}
@@ -252,6 +268,27 @@ CATEGORY_NAME = "Yahoo!ショッピング"  # BASE の商品カテゴリ名
 
 
 @dataclass(frozen=True)
+class Mall:
+    """カテゴリー別の商品を作るモールごとの違い。"""
+    name: str  # 商品名・説明文・画像に出るモール名
+    marker: str  # 既存の商品がこのモールのものか確かめるための、商品名の一部
+    base_category: str  # BASE の商品カテゴリ名(BASE にあるもの。空ならカテゴリなし)
+    state_prefix: str  # 状態ファイルに登録済みの商品IDを記録するときの接頭辞
+    key: str  # S3 のキー
+    groups: str  # 第1階層 → グループの対応表
+    products: str  # 商品の一覧
+    skip_unlabeled: bool = False  # カテゴリーが空の行を飛ばす
+
+
+MALLS = {
+    "yahoo": Mall("Yahoo!ショッピング", "Yahoo", CATEGORY_NAME, "yahoo:", "shops/yahoo/yahoo_latest.csv",
+                  "config/yahoo_groups.csv", "config/yahoo_products.csv"),
+    "rakuten": Mall("楽天市場", "楽天", "", "rakuten:", "shops/rakuten/rakuten_latest.csv",
+                    "config/rakuten_groups.csv", "config/rakuten_products.csv", skip_unlabeled=True),
+}
+
+
+@dataclass(frozen=True)
 class YahooProduct:
     group: str
     base_item_id: str  # 空欄なら新規に登録する商品(登録後は状態ファイルに商品IDを記録する)
@@ -339,14 +376,15 @@ def load_yahoo_products(path: str) -> list[YahooProduct]:
 
 
 # ---- 新しく登録する商品の商品名・説明文(既存の Yahoo の商品と同じ書式) ----
-def build_title(group: str, n: int) -> str:
-    return f"Yahoo!ショッピング　{group}カテゴリ法人名簿データ(CSVデータ/約{n}件)"
+def build_title(group: str, n: int, mall: str = "Yahoo!ショッピング") -> str:
+    return f"{mall}　{group}カテゴリ法人名簿データ(CSVデータ/約{n}件)"
 
 
-def build_description(group: str, n: int, acquired: str, columns: list[str], subcategories: list[str], sample_link: str, gbiz: str = "") -> str:
+def build_description(group: str, n: int, acquired: str, columns: list[str], subcategories: list[str], sample_link: str, gbiz: str = "",
+                      mall: str = "Yahoo!ショッピング") -> str:
     cols = "\n".join(columns) + (f"\n\n\n{gbiz}" if gbiz else "")
     return (
-        f"Yahoo!ショッピング「{group}」カテゴリに出品している企業のリストです。約{n}件のデータが入っているCSVファイルです。\n"
+        f"{mall}「{group}」カテゴリに出品している企業のリストです。約{n}件のデータが入っているCSVファイルです。\n"
         f"（データ取得日 {acquired}）\n\n\n"
         f"■データに含まれている項目\n{cols}\n\n\n"
         f"■サンプルデータ\nサンプルデータはこちらをクリックしてください。\n{sample_link}\n\n\n"
