@@ -502,8 +502,10 @@ def cmd_analyze(args) -> int:
 def cmd_yahoo_stats(args) -> int:
     """Yahoo の CSV を config/yahoo_groups.csv のグループ(= BASE の商品)に分けたときの、行数と店舗数を数える(読み取りのみ)。"""
     from .products import approx_count, compute_price
-    from .yahoo import detail_stats, group_stats, load_groups
+    from .yahoo import MALLS, detail_stats, group_stats, load_groups
 
+    mall = MALLS[args.mall]
+    args.key, args.groups = args.key or mall.key, args.groups or mall.groups
     groups = load_groups(args.groups)
     s3 = boto3.client("s3")
     bucket = env("S3_BUCKET", required=True)
@@ -540,9 +542,12 @@ def cmd_yahoo_refresh(args) -> int:
 
     from .images import ImageSpec, render_all
     from .products import ProductError, acquired_date, approx_count, compute_price, fill_rates, make_sample_csv, publish_sample, sample_url
-    from .yahoo import (CATEGORY_NAME, FULL_GROUP, build_description, build_title, gbiz_block, load_groups, load_yahoo_products,
+    from .yahoo import (FULL_GROUP, MALLS, build_description, build_title, gbiz_block, load_groups, load_yahoo_products,
                         make_zip, new_description, new_title, refresh_columns, split_groups)
 
+    mall = MALLS[args.mall]
+    args.key, args.groups, args.products = args.key or mall.key, args.groups or mall.groups, args.products or mall.products
+    CATEGORY_NAME = mall.base_category  # BASE の商品カテゴリ(空ならカテゴリなし)
     s3, bucket, _rows, state = setup()
     try:
         groups = load_groups(args.groups)
@@ -551,13 +556,13 @@ def cmd_yahoo_refresh(args) -> int:
         print(f"エラー: {e}")
         return 2
     if FULL_GROUP in groups.values():
-        print(f"エラー: {FULL_GROUP!r} は全件データ用の予約名です。config/yahoo_groups.csv のグループ名に使えません")
+        print(f"エラー: {FULL_GROUP!r} は全件データ用の予約名です。{args.groups} のグループ名に使えません")
         return 2
     # 新規登録する商品は、登録済みなら記録してある商品IDで更新する
     resolved = []
     for t in targets:
         if not t.base_item_id:
-            done = state.registered.get(f"yahoo:{t.group}")
+            done = state.registered.get(f"{mall.state_prefix}{t.group}")
             if done:
                 t = dataclasses.replace(t, base_item_id=str(done["base_item_id"]))
         resolved.append(t)
@@ -592,10 +597,10 @@ def cmd_yahoo_refresh(args) -> int:
         src = Path(work) / "yahoo.csv"
         download(s3, bucket, obj, str(src))
         try:
-            parts = split_groups(src, groups, Path(work) / "csv")
+            parts = split_groups(src, groups, Path(work) / "csv", mall.skip_unlabeled)
             if any(t.is_full and not t.image_only for t in todo):
                 # 全件データ: 全グループをまとめて、1店舗 = 1行にする(複数のグループに出る店舗は1行。カテゴリーは「 | 」でつなぐ)
-                full = split_groups(src, {n: FULL_GROUP for n in groups}, Path(work) / "csv_full").get(FULL_GROUP)
+                full = split_groups(src, {n: FULL_GROUP for n in groups}, Path(work) / "csv_full", mall.skip_unlabeled).get(FULL_GROUP)
                 if full:
                     parts[FULL_GROUP] = dict(full)
                     # 全件データの「対象カテゴリー」は、商品(グループ)の名前を店舗数の多い順に並べたもの
@@ -668,7 +673,7 @@ def cmd_yahoo_refresh(args) -> int:
                 continue
             label = "全カテゴリ 全件" if t.is_full else f"{t.group} カテゴリ"
             specs.append(ImageSpec(f"{t.key}.png", "", label, "", f"約{n:,}件", price, "CSV", "modern",
-                                   CATEGORY_NAME, "" if t.image_only else date_dot, t.theme, tuple(part["subcategories"])))
+                                   mall.name, "" if t.image_only else date_dot, t.theme, tuple(part["subcategories"])))
             plans.append((t, part, file_path, upload_name, n, price))
         # 商品画像は BASE のブラウザを開く前に作る(Playwright の同期APIは入れ子にできない)
         render_all(specs, out_dir / "images")
@@ -686,8 +691,8 @@ def cmd_yahoo_refresh(args) -> int:
             n_rows, rates = fill_rates(part["path"])
             cols = [("サブカテゴリー" if c == "カテゴリー" else c) for c, k in rates.items() if k]
             news[t.group] = dict(
-                title=build_title(t.group, n),
-                desc=build_description(t.group, n, date_dot, cols, part["subcategories"], link, gbiz_block(n_rows, rates)),
+                title=build_title(t.group, n, mall.name),
+                desc=build_description(t.group, n, date_dot, cols, part["subcategories"], link, gbiz_block(n_rows, rates), mall.name),
                 sample_name=sample_name, sample_path=sample_path, sample_rows=rows, sample_link=link)
         if news and not args.dry_run:
             for g, info in news.items():
@@ -704,7 +709,7 @@ def cmd_yahoo_refresh(args) -> int:
                         image = out_dir / "images" / f"{t.key}.png"
                         if t.image_only:
                             cur = client.read_item(t.base_item_id)
-                            if "Yahoo" not in cur["title"] or str(cur["price"]).replace(",", "") != str(price):
+                            if mall.marker not in cur["title"] or str(cur["price"]).replace(",", "") != str(price):
                                 raise ProductError(f"商品 {t.base_item_id} の現在の価格 ¥{cur['price']} が設定(¥{price:,})と違います。画像の金額と食い違うため止めます: {cur['title']!r}")
                             print(f"{'DRY  ' if args.dry_run else 'PLAN '} {t.group}(商品 {t.base_item_id}): 商品画像だけ差し替え(データ・商品名・説明文・価格は変更なし)/ 約{n:,}件 / ¥{price:,} / "
                                   f"対象カテゴリー {len(part['subcategories'])} 種")
@@ -720,7 +725,7 @@ def cmd_yahoo_refresh(args) -> int:
                             info = news[t.group]
                             existing = client.find_items_by_title(info["title"])
                             if existing:
-                                raise ProductError(f"同名の商品が既に BASE にあります(商品ID {', '.join(existing)})。config/yahoo_products.csv に base_item_id を書いてください")
+                                raise ProductError(f"同名の商品が既に BASE にあります(商品ID {', '.join(existing)})。{args.products} に base_item_id を書いてください")
                             print(f"{'DRY  ' if args.dry_run else 'NEW  '} {t.group}: 新規登録 / 店舗 {part['stores']:,} → 約{n:,}件 / "
                                   f"サブカテゴリー {len(part['subcategories'])} 種 / {size} / ¥{price:,} / 公開 / カテゴリ {CATEGORY_NAME}")
                             print(f"        商品名: {info['title']}")
@@ -734,14 +739,14 @@ def cmd_yahoo_refresh(args) -> int:
                                 image_path=image, file_path=file_path, upload_name=upload_name, publish=True, category=CATEGORY_NAME)
                             client.verify_item(item_id, title=info["title"], price=price, upload_name=upload_name,
                                                description=info["desc"], category=CATEGORY_NAME, public=True)
-                            state.mark_registered(f"yahoo:{t.group}", item_id, s3_key=obj.key, s3_etag=obj.etag)
+                            state.mark_registered(f"{mall.state_prefix}{t.group}", item_id, s3_key=obj.key, s3_etag=obj.etag)
                             state.mark_done(item_id, obj, fingerprint=fps.get(t.key, ""))
-                            print(f"OK    {t.group}: 新規登録しました(商品ID {item_id}。config/yahoo_products.csv の base_item_id に書いておくと分かりやすい)")
+                            print(f"OK    {t.group}: 新規登録しました(商品ID {item_id}。{args.products} の base_item_id に書いておくと分かりやすい)")
                             pause(2)
                             continue
                         cur = client.read_item(t.base_item_id)
-                        if "Yahoo" not in cur["title"] or not any("Yahoo" in c for c in cur["categories"]):
-                            raise ProductError(f"商品 {t.base_item_id} は Yahoo!ショッピングの商品ではないようです: {cur['title']!r}")
+                        if mall.marker not in cur["title"] or (mall.base_category and not any(mall.marker in c for c in cur["categories"])):
+                            raise ProductError(f"商品 {t.base_item_id} は {mall.name}の商品ではないようです: {cur['title']!r}")
                         title = new_title(cur["title"], n)
                         desc = new_description(cur["description"], n, date_dot, part["subcategories"])
                         # 項目の一覧を今のCSVの列に直し、法人情報(gBizINFO・処分歴)の入力率を載せる
@@ -1278,9 +1283,10 @@ def main(argv: list[str] | None = None) -> int:
     an.set_defaults(func=cmd_analyze)
 
     yr = sub.add_parser("yahoo-refresh", help="Yahoo のカテゴリー別の既存商品のデータ・画像・件数・説明文を差し替える")
-    yr.add_argument("--key", default="shops/yahoo/yahoo_latest.csv")
-    yr.add_argument("--groups", default="config/yahoo_groups.csv")
-    yr.add_argument("--products", default="config/yahoo_products.csv")
+    yr.add_argument("--mall", choices=["yahoo", "rakuten"], default="yahoo", help="どのモールのカテゴリー別商品か(既定 yahoo)")
+    yr.add_argument("--key", default="")
+    yr.add_argument("--groups", default="")
+    yr.add_argument("--products", default="")
     yr.add_argument("--out", default="yahoo_out")
     yr.add_argument("--item", help="この商品IDだけ処理する(最初の試し用)")
     yr.add_argument("--force", action="store_true", help="反映済みでもやり直す")
@@ -1302,8 +1308,9 @@ def main(argv: list[str] | None = None) -> int:
     rr.set_defaults(func=cmd_region_refresh)
 
     ys = sub.add_parser("yahoo-stats", help="Yahoo の CSV をグループ(= BASE の商品)に分けたときの行数・店舗数を数える")
-    ys.add_argument("--key", default="shops/yahoo/yahoo_latest.csv")
-    ys.add_argument("--groups", default="config/yahoo_groups.csv")
+    ys.add_argument("--mall", choices=["yahoo", "rakuten"], default="yahoo")
+    ys.add_argument("--key", default="")
+    ys.add_argument("--groups", default="")
     ys.add_argument("--detail", default="", help="第2階層の内訳を見たい第1階層の名前(半角カンマ区切り。例: ドリンク、水、お酒,アルコール用品)")
     ys.set_defaults(func=cmd_yahoo_stats)
 
