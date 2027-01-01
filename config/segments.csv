@@ -8,7 +8,7 @@
 # base_item_id : (任意)BASE に既にある商品に当てるとき。region_genre には書けません
 # 複数モール出店企業は、会社名+都道府県が一致するものを同じ会社とみなします(src/base_sync/segments.py)。
 slug,kind,params,price,theme,category,base_item_id
-multimall,multimall,,rate:0.7/100,purple,,
+multimall,multimall,,8800,purple,,
 popular,popular,min_count=300;min_avg=4.0,rate:0.7/100,orange,Yahoo!ショッピング,
 ownsite,ownsite,,rate:0.7/100,green,Yahoo!ショッピング,
 region_genre,region_genre,min_stores=2000,rate:0.7/100,ana,地域別,

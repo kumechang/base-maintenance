@@ -175,4 +175,4 @@ def test_repo_rakuten_groups_and_products_match():
     products = load_yahoo_products("config/rakuten_products.csv")
     assert len(groups) == 38 and len(products) == 13
     assert set(groups.values()) == {p.group for p in products}
-    assert all(not p.base_item_id and p.slug.startswith("rakuten_") for p in products)
+    assert all(p.base_item_id.isdigit() and p.slug.startswith("rakuten_") for p in products)
