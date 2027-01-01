@@ -967,7 +967,7 @@ def cmd_segment_refresh(args) -> int:
             title = product_title(sp.kind, n, region, genre)
             desc = product_description(sp.kind, n, dates if sp.kind == "multimall" else [(yahoo_label, yahoo_date)], data, link, sp.params,
                                        region, genre, [x.label for x in sources])
-            label = {"multimall": ("複数モール", "Yahoo・カラーミー・au PAY 出店企業"), "popular": ("Yahoo!ショッピング", "人気ストア"),
+            label = {"multimall": ("複数モール", "Yahoo・カラーミー・au PAY・楽天 出店企業"), "popular": ("Yahoo!ショッピング", "人気ストア"),
                      "ownsite": ("Yahoo!ショッピング", "自社サイトあり"), "region_genre": ("Yahoo!ショッピング", f"{region} × {genre}")}[sp.kind]
             chips = tuple(data.detail.get("subs", [])) if sp.kind == "region_genre" else ()
             runs.append(dict(sp=sp, slug=slug, item_id=item_id, n=n, price=price, rows=data.n, upload_name=upload_name, zpath=zpath, title=title,
